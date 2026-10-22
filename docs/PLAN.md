@@ -1,0 +1,360 @@
+# Adim — Build plan for Claude Code
+
+Oct 22, 2026 · @Louis
+
+Adim (Agentic Development Identity Manager) gives every AI agent its own identity and PO-approved access, logs everything it does outside its reach, and trusts nothing it produces until the PO promotes it. This plan turns the concept into nine build milestones for Claude Code.
+
+## How to use this plan
+
+Hand this plan to Claude Code together with the concept doc, and let it build one milestone at a time.
+
+1. Export this doc and *Agent Harness — Product Concept* as Markdown.
+2. In a new repo, save them as `docs/PLAN.md` and `docs/CONCEPT.md`.
+3. Start Claude Code in plan mode with this prompt:
+
+```text
+Read docs/PLAN.md and docs/CONCEPT.md. Create CLAUDE.md from the
+"Conventions for Claude Code" section. Then plan and implement
+milestone M0 only, and stop for my review when its done-when holds.
+```
+
+4. After each review, prompt the next milestone. Don't let it run several milestones in one go: each one ends with your own review of its security invariants.
+
+## Context
+
+Adim treats AI agents like employees under strict access governance: a human PO approves exactly what each agent may touch, and deterministic code enforces it.
+
+- **PO (human):** writes the brief, approves access, reviews, and is the only one who can promote work.
+- **PM (agent):** reads and proposes. It can request workers, suspend or terminate them, and write a report, but never writes work product.
+- **Workers (agents):** one rootless container and one unique UID each. They work only inside their own sandbox and never commit.
+- **Broker (`adimd`, plain Go, no AI):** the only privileged component. It provisions, enforces, logs and promotes.
+
+Rules that shape every line of code:
+
+1. Anything an agent writes is tainted. Only a PO promotion clears taint.
+2. Widening access always needs a PO approval event. Narrowing (suspend, terminate) never does.
+3. Everything the PO decides on is rendered by the broker from source data, never written by an agent.
+4. Agents never write the audit log. Any change to it is detectable.
+
+## Decisions
+
+These are settled; Claude Code should not revisit them without asking.
+
+| Area | Decision | Why |
+| --- | --- | --- |
+| Runtime | Linux only. Develop on macOS through Docker Desktop's Linux VM; use the Raspberry Pi as a second host | Namespaces, cgroups and rootless containers exist only on Linux |
+| Language | Go, one module, five binaries | Static binaries, trivial arm64 cross-compile, Docker and CUE are Go-native |
+| Worker identity | One container per worker; the broker allocates a unique UID and passes it with `--user`. Rootless Docker (or `userns-remap`) on Linux hosts | A distinct host identity per worker without creating OS accounts |
+| Container hardening | `--cap-drop=ALL`, `no-new-privileges`, read-only root, tmpfs `/tmp`, memory, CPU and PID limits | Standard least privilege for containers |
+| Network | One internal Docker network per agent, which only the proxy also joins | No egress except model calls |
+| Mounts | Named mounts (`baseline`, `workspace`, `inputs`) instead of host paths | No path traversal; manifests stay portable |
+| Manifest | YAML, validated against a PO-owned CUE catalog | The ceiling becomes a type constraint, not hand-written checks |
+| Agent loop | Raw Messages API tool loop using the official Anthropic Go SDK, pointed at `adim-proxy` | Minimal, no agent framework |
+| Model per role | Set in the catalog. Defaults: PM `claude-opus-5-5`, coder `claude-sonnet-5-5`, tester `claude-haiku-5-5` | Cost and capability stay under PO control |
+| Audit log | JSONL, hash-chained with SHA-256 over RFC 8785 canonical JSON; `adimd` is the only writer | Tamper-evident and simple to verify |
+| Anchoring | A witness service on the Pi records head hashes; Sigstore Rekor later | A second machine catches local rewrites |
+| Broker checks | Path policy, diff size limit, gitleaks secret scan, clean-room test rerun | Easiest first, most convincing last |
+| PM | One PM per engagement | Simple; prompt work and context wiping come later |
+| Caller identity | PO: CLI `adim` to `adimd` over local HTTP with a PO token. PM and proxy: one unix socket each | The socket a request arrives on identifies the caller |
+
+## Runtime topology
+
+Everything except the PO's CLI and the witness runs as containers inside Docker's Linux environment, so one `docker compose up` works on a Mac, a Linux box or the Pi.
+
+| Component | Runs as | Networks | Mounts | Credential it holds |
+| --- | --- | --- | --- | --- |
+| `adimd` (broker) | Container; the only one with the Docker socket | Default bridge | Docker socket; state volume with the audit log, sandboxes and catalog | Docker socket; PO token hash |
+| `adim-proxy` | Container | Every agent's internal network, plus the default bridge | Its own socket to `adimd` | The real Anthropic API key, as a Docker secret |
+| PM | Container, unique UID | Its own internal network | All sandboxes in its engagement and the audit log, read-only; `pm.sock` | Its socket and a proxy token |
+| Worker | Container, unique UID | Its own internal network | `baseline` read-only, `workspace` read-write, `inputs` read-only | A per-worker proxy token |
+| `adim` (PO CLI) | Native binary on the PO's machine | Host | — | The PO token, in `~/.adim/token` (mode 0600) |
+| `adim-witness` | Native binary on the Pi | LAN | Its own append-only store | A key that lets `adimd` append, never rewrite |
+
+Each agent gets its own Docker network created with `internal: true`, so it has no route out, and the proxy is its only other member. The proxy bridges to the internet, and agents cannot see each other.
+
+During development the broker always runs as a container, which keeps its sockets and networks inside Docker's Linux VM. On a Linux host it may later run natively.
+
+## Repository layout
+
+One Go module, `github.com/lawi22/adim`, with the binaries under `cmd/` and all logic in `internal/`.
+
+```text
+adim/
+├── cmd/
+│   ├── adim/           # PO CLI
+│   ├── adimd/          # broker daemon
+│   ├── adim-proxy/     # model API proxy
+│   ├── adim-agent/     # agent loop, runs in PM and worker containers
+│   └── adim-witness/   # anchor service, runs on the Pi
+├── internal/
+│   ├── manifest/       # types, YAML, CUE validation, blast radius
+│   ├── audit/          # hash-chained log, verify
+│   ├── engagement/     # lifecycle state machine
+│   ├── runtime/        # Docker provisioning, UID allocation, hardening
+│   ├── sandbox/        # snapshots, tree diff, archive
+│   ├── checks/         # path policy, diff size, gitleaks, clean-room tests
+│   ├── proxy/          # tokens, budgets, call logging, scripted model
+│   ├── agent/          # tool loop and tools
+│   └── promote/        # commit with provenance trailers
+├── catalog/            # default profiles (CUE)
+├── images/             # Dockerfiles: broker, proxy, agent images per role
+├── deploy/compose.yaml
+├── examples/toy-repo/  # small Go repo with a seeded bug, for the demo
+└── docs/               # CONCEPT.md, PLAN.md
+```
+
+## Data formats
+
+Four formats carry the whole security model: the catalog, the manifest, the audit entry and the promotion commit.
+
+### Profile catalog (CUE, owned by the PO)
+
+```cue
+// catalog/profiles.cue — only the PO edits this file
+#Profile: {
+	role:          string
+	image:         string
+	model:         string
+	read:          [...("baseline" | "inputs")]
+	write:         [...("workspace")]
+	network:       ["proxy"]
+	inputs_from?:  [...string]
+	test_command?: [...string]
+	ttl_minutes:   int & >0
+	token_budget:  int & >0
+}
+
+profiles: coder: #Profile & {
+	role:         "coder"
+	image:        "adim/agent-go:dev"
+	model:        "claude-sonnet-5-5" | "claude-haiku-5-5"
+	ttl_minutes:  <=120
+	token_budget: <=500000
+}
+
+profiles: tester: #Profile & {
+	role:         "tester"
+	image:        "adim/agent-go:dev"
+	model:        "claude-haiku-5-5" | "claude-sonnet-5-5"
+	write:        []
+	test_command: ["go", "test", "./..."]
+	ttl_minutes:  <=60
+	token_budget: <=200000
+}
+```
+
+### Manifest (YAML, written by the PM, approved by the PO)
+
+```yaml
+engagement: eng-0001
+worker: coder-1
+role: coder
+model: claude-sonnet-5-5
+read: [baseline]
+write: [workspace]
+network: [proxy]
+ttl_minutes: 90
+token_budget: 300000
+purpose: Fix the off-by-one in pagination and add a regression test
+```
+
+The broker unifies a manifest's access fields with the profile named by `role`; anything outside the profile fails validation. A tester declares `inputs_from: [coder-1]` to receive the coder's output as a read-only snapshot.
+
+### Audit entry (one JSON object per line)
+
+```json
+{"seq":42,"ts":"2026-10-22T13:05:11Z","engagement":"eng-0001","actor":"po","event":"manifest.approved","data":{"manifests_sha256":"3b1f...","workers":["coder-1","tester-1"]},"prev":"9f2c...","hash":"41ab..."}
+```
+
+- `hash` = SHA-256 of `prev` followed by the RFC 8785 canonical JSON of the entry without `hash`.
+- Actors: `po`, `broker`, `proxy`, `pm:eng-0001`, `worker:eng-0001/coder-1`.
+- Events: `engagement.created`, `brief.set`, `proposal.submitted`, `manifest.approved`, `manifest.denied`, `worker.provisioned`, `access.denied`, `amendment.submitted`, `amendment.approved`, `worker.suspended`, `worker.resumed`, `worker.terminated`, `model.call`, `check.result`, `report.submitted`, `iteration.rejected`, `engagement.promoted`, `engagement.closed`, `anchor.published`.
+
+### Engagement states
+
+```text
+draft      → proposed    PM submits a proposal
+proposed   → approved    PO approves      | → draft     PO denies
+approved   → running     broker provisions
+running    → in_review   workers finish, or PM ends execution
+in_review  → promoted    PO accepts       | → running   PO rejects (next iteration)
+promoted   → closed      teardown
+any state  → closed      PO closes the engagement
+```
+
+### Promotion commit trailers
+
+```text
+Adim-Engagement: eng-0001
+Adim-Workers: coder-1, tester-1
+Adim-Approved-By: po
+Adim-Audit-Head: 41ab...
+```
+
+## Security invariants
+
+These must hold at all times. Each gets an automated test in the milestone that introduces it, and no test may be weakened to make a build pass.
+
+1. **Only `adimd` holds the Docker socket.** No container it creates mounts the socket. *Test: inspect every created container's config.*
+2. **Every agent container is hardened.** Unique non-zero UID, all capabilities dropped, `no-new-privileges`, read-only root, tmpfs `/tmp`, memory and PID limits, attached only to its own internal network. *Test: inspect config after provisioning.*
+3. **Agents never see the real API key.** *Test: inspect the environment and mounts of every agent container.*
+4. **Only `adimd` writes the audit log.** Agents get it read-only or not at all. *Test: `adim audit verify` runs at the end of every integration test.*
+5. **Nothing widens access without a PO approval.** Provisioning and amendments require an approval event that references the exact manifest hash. *Test: provisioning from an unapproved or altered manifest fails.*
+6. **The broker never executes or interprets sandbox content.** Sandboxes contain no `.git`; diffs are computed by comparing file trees, never by running git or hooks inside agent-written content. *Test: a sandbox containing a malicious `.git/config` or hook changes nothing.*
+7. **The PM's socket accepts only its allowed calls.** Propose, amend, suspend, terminate, report and read-only queries; everything else is refused and logged. *Test: every other endpoint returns forbidden on `pm.sock`.*
+8. **Promotion is the only path from a sandbox to the target repo.** Only the PO API can trigger it. *Test: no other code path writes to the target repo.*
+9. **Expired or over-budget workers stop.** They are suspended within 10 seconds of the limit. *Test: a worker with a 1-minute limit is paused and its token revoked.*
+10. **Workers cannot reach each other.** No shared writable mounts, and each worker's network holds only itself and the proxy. *Test: a worker cannot connect to another worker.*
+
+## Milestones
+
+Nine milestones, built in order. M0–M4 contain no AI at all, so the security model is proven before any agent runs; until M7 you play the PM yourself by writing manifests by hand.
+
+### M0 — Skeleton
+
+- Go module `github.com/lawi22/adim`; the five `cmd/` binaries build and print their version.
+- Makefile targets: `build`, `test`, `lint`, `integration`, and a `linux/arm64` cross-compile.
+- GitHub Actions: `go vet`, `golangci-lint`, unit tests.
+- `deploy/compose.yaml` with placeholders for the broker and the proxy.
+- `CLAUDE.md` from the conventions section below.
+
+**Done when:** `make build test lint` passes on macOS, and the arm64 binaries run on the Pi.
+
+### M1 — Manifests and catalog
+
+- Go types for manifests; strict YAML parsing that rejects unknown fields.
+- CUE validation: each manifest is unified with the profile named by its `role`.
+- Blast-radius renderer: `adim manifest render <file>` prints read set, write set, network, model and limits in plain words, computed from the manifest.
+- Manifest hashing (SHA-256 of the canonical form), used later by approvals.
+
+**Done when:** table-driven tests cover valid manifests, over-ceiling values, unknown roles, unknown fields and disallowed mounts, each with a clear error message.
+
+### M2 — Audit log
+
+- Append-only JSONL writer with the hash chain: one writer goroutine, fsync per entry.
+- `adim audit verify` and `adim audit show [--engagement] [--worker]`.
+
+**Done when:** changing, deleting or reordering any line makes `verify` fail at the exact sequence number, and a test with many concurrent writers still produces a valid chain.
+
+### M3 — Broker core, with you as the PM
+
+- `adimd` with the PO API (local HTTP, PO token) and the engagement state machine.
+- CLI: `adim engagement new`, `adim brief`, `adim propose <manifests>`, `adim approve`, `adim deny`, `adim suspend`, `adim terminate`, `adim close`.
+- Runtime: provisioning through the Docker SDK with every hardening flag, UID allocation from a reserved range, one internal network per worker, named mounts.
+- Sandbox: copy the target repo at a given commit into `baseline` without `.git`, and copy that into `workspace`.
+- Teardown, with sandboxes archived read-only for 30 days.
+- Every state transition emits an audit event.
+
+**Done when:** an approved manifest starts a hardened container that runs a shell script editing `workspace`, and invariants 1, 2, 4, 5 and 10 have passing tests.
+
+### M4 — API proxy
+
+- Per-worker tokens issued at provisioning; the proxy swaps them for the real key.
+- Budgets enforced from each response's usage. On exhaustion the proxy refuses and notifies `adimd`, which suspends the worker.
+- Every model call logged as a `model.call` event with tokens used and tool calls requested.
+- Scripted mode that replays recorded responses, so tests need no API key.
+- Time limits enforced by `adimd`.
+
+**Done when:** a container can call the model only with a valid token, revoked and over-budget tokens are refused, and invariants 3 and 9 have passing tests.
+
+### M5 — Worker agent
+
+- `adim-agent`: a tool loop on the Anthropic Go SDK, base URL set to the proxy, model taken from the manifest.
+- Tools: `list_dir`, `read_file`, `write_file`, `run_command` (with a timeout, inside the sandbox) and `finish(summary)`.
+- Permission failures come back as structured `access_denied` tool results, which the proxy logs as `access.denied` events.
+- Image `adim/agent-go` with the Go toolchain; the agent binary and root filesystem are read-only.
+
+**Done when:** a real coder worker fixes the seeded bug in `examples/toy-repo` inside its sandbox, and the scripted-model version of the same run passes in CI.
+
+### M6 — Review, checks and promotion
+
+- Tree diff of `workspace` against `baseline`, computed by the broker without executing anything from the sandbox.
+- Checks: path policy (only `workspace` changed), diff size limit, gitleaks on changed files, and a clean-room test rerun in a fresh offline container (baseline plus diff, running the profile's `test_command`).
+- Handoff: `inputs_from` gives a tester a read-only snapshot of another worker's workspace.
+- `adim amend` for access changes mid-task.
+- `adim review <engagement>`: diff, check results, per-worker activity, denied attempts and budget used.
+- `adim promote` commits to a new branch in the target repo with the provenance trailers; `adim reject --feedback` starts the next iteration.
+
+**Done when:** the full demo runs with you as the PM, a planted secret and an out-of-scope write are both flagged, and invariants 6 and 8 have passing tests.
+
+### M7 — PM agent
+
+- PM container with its own UID, read-only mounts and `pm.sock`.
+- PM tools: read files and audit logs, `propose`, `amend`, `suspend`, `terminate`, `submit_report`.
+- Reports cite audit sequence numbers; `adimd` resolves every citation and flags claims without one.
+
+**Done when:** from a one-line brief, the PM proposes a coder and a tester, you approve, and the engagement reaches review with a cited report. Invariant 7 has a passing test.
+
+### M8 — Anchoring
+
+- `adim-witness` on the Pi accepts signed head hashes, stores them append-only and serves them back.
+- `adimd` anchors at every engagement close and every 100 entries.
+- `adim audit verify --witness` compares the local chain with the witness.
+
+**Done when:** rewriting history locally, even with every hash recomputed, is still detected against the witness.
+
+## Testing strategy
+
+Four layers of tests, and only the last one ever costs API tokens.
+
+| Layer | What it covers | Runs |
+| --- | --- | --- |
+| Unit | Manifests, CUE validation, audit chain, state machine, tree diff | Every commit, no Docker needed |
+| Integration | Provisioning, networks, mounts, proxy, teardown against real Docker | `make integration`, behind a Go build tag |
+| Invariants | The ten security invariants, one test each | With integration, and they must never be skipped |
+| End to end | The demo engagement with the proxy in scripted mode | CI, no API key; a live run with real models before each milestone review |
+
+Every integration test ends with `adim audit verify` on the log it produced.
+
+## Conventions for Claude Code
+
+Claude Code creates `CLAUDE.md` from this seed in M0; edit it as the project grows.
+
+```markdown
+# Adim — working rules
+
+## Project
+Adim (Agentic Development Identity Manager) is a Go broker that gives AI
+agents their own identity and PO-approved access. Read docs/CONCEPT.md and
+docs/PLAN.md before starting any task.
+
+## How we work
+- One milestone at a time. Stop when its "done when" holds and wait for review.
+- Plan before coding, and list the files you will touch.
+- Ask before adding a dependency. Allowed now: the Docker Go SDK,
+  cuelang.org/go, one YAML library, the Anthropic Go SDK.
+- Never weaken a security invariant or a test to make a build pass.
+  If one blocks you, stop and explain.
+
+## Code
+- Current stable Go, standard library first.
+- All logic lives in internal/; cmd/ only wires flags and starts things.
+- Every engagement state change goes through internal/engagement and
+  emits an audit event.
+- Wrap errors with context; no panics outside main.
+- Table-driven tests; integration tests behind the `integration` build tag.
+- No secrets in code, logs or test fixtures.
+
+## Commands
+make build | make test | make lint | make integration
+```
+
+## Later
+
+Out of scope for M0–M8, in rough order of value:
+
+- **OS-level telemetry** with eBPF (Tetragon or Falco) per container, and the said-versus-did view comparing transcripts with observed actions
+- **Signed approvals** using the PO's SSH key, so every approval is verifiable on its own
+- **Sigstore Rekor** as a public anchor next to the Pi witness
+- **PM context management:** prompt work and context wiping between iterations
+- **A web view** for the PO, after the CLI has proven the flows
+- **Multiple POs** with their own catalogs
+- **Adim AI:** the product direction, once the core is solid
+
+## Open questions
+
+- [ ] License: MIT or Apache-2.0, if others will use it
+- [ ] Confirm the default models per role before M5
+- [ ] Witness protocol: plain HTTPS with a signing key, or something simpler on the LAN
+- [ ] Whether `adimd` should run natively on Linux hosts once the container setup works
+- [ ] Repo visibility on GitHub: public from M0, or after M3

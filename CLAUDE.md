@@ -1,0 +1,26 @@
+# Adim — working rules
+
+## Project
+Adim (Agentic Development Identity Manager) is a Go broker that gives AI
+agents their own identity and PO-approved access. Read docs/CONCEPT.md and
+docs/PLAN.md before starting any task.
+
+## How we work
+- One milestone at a time. Stop when its "done when" holds and wait for review.
+- Plan before coding, and list the files you will touch.
+- Ask before adding a dependency. Allowed now: the Docker Go SDK,
+  cuelang.org/go, one YAML library, the Anthropic Go SDK.
+- Never weaken a security invariant or a test to make a build pass.
+  If one blocks you, stop and explain.
+
+## Code
+- Current stable Go, standard library first.
+- All logic lives in internal/; cmd/ only wires flags and starts things.
+- Every engagement state change goes through internal/engagement and
+  emits an audit event.
+- Wrap errors with context; no panics outside main.
+- Table-driven tests; integration tests behind the `integration` build tag.
+- No secrets in code, logs or test fixtures.
+
+## Commands
+make build | make test | make lint | make integration | make smoke-linux-arm64

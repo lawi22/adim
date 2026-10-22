@@ -1,0 +1,30 @@
+# M0 placeholders: both services print their version and exit.
+name: adim
+
+services:
+  adimd:
+    build:
+      context: ..
+      dockerfile: images/broker.Dockerfile
+    image: adim/broker:dev
+    # Invariant 1: adimd is the only container with the Docker socket.
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - adim-state:/var/lib/adim
+
+  adim-proxy:
+    build:
+      context: ..
+      dockerfile: images/proxy.Dockerfile
+    image: adim/proxy:dev
+    # M4: the real Anthropic API key arrives as a Docker secret.
+    # secrets:
+    #   - anthropic_api_key
+
+volumes:
+  adim-state:
+
+# M4:
+# secrets:
+#   anthropic_api_key:
+#     file: ./secrets/anthropic_api_key
