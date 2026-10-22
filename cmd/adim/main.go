@@ -2,15 +2,11 @@
 package main
 
 import (
-	"flag"
-	"fmt"
+	"os"
 
-	"github.com/lawi22/adim/internal/version"
+	"github.com/lawi22/adim/internal/cli"
 )
 
 func main() {
-	flag.Bool("version", false, "print version and exit")
-	flag.Parse()
-	// M0: nothing else to do yet, so always print the version.
-	fmt.Println(version.String("adim"))
+	os.Exit(cli.Run(os.Args[1:], os.Stdout, os.Stderr))
 }

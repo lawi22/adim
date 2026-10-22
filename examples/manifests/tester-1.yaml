@@ -1,0 +1,11 @@
+engagement: eng-0001
+worker: tester-1
+role: tester
+model: claude-haiku-5-5
+read: [baseline, inputs]
+write: []
+network: [proxy]
+inputs_from: [coder-1]
+ttl_minutes: 30
+token_budget: 100000
+purpose: Run the test suite against coder-1's change and report failures

@@ -1,0 +1,10 @@
+engagement: eng-0001
+worker: coder-1
+role: coder
+model: claude-sonnet-5-5
+read: [baseline]
+write: [workspace]
+network: [proxy]
+ttl_minutes: 90
+token_budget: 300000
+purpose: Fix the off-by-one in pagination and add a regression test
