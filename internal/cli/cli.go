@@ -16,6 +16,8 @@ import (
 const usage = `usage:
   adim version
   adim manifest render [-catalog file.cue] <manifest.yaml>
+  adim audit verify -log <audit.jsonl>
+  adim audit show -log <audit.jsonl> [--engagement eng-0001] [--worker coder-1]
 `
 
 // errUsage marks errors caused by bad arguments; Run exits 2 for them.
@@ -49,6 +51,8 @@ func run(args []string, stdout, stderr io.Writer) error {
 			return errUsage
 		}
 		return manifestRender(args[2:], stdout, stderr)
+	case "audit":
+		return auditCmd(args[1:], stdout, stderr)
 	default:
 		return errUsage
 	}

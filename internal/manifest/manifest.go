@@ -7,12 +7,13 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"regexp"
 	"slices"
 	"strings"
 	"unicode"
 
 	"go.yaml.in/yaml/v3"
+
+	"github.com/lawi22/adim/internal/ids"
 )
 
 // MaxSize is the largest manifest file Parse accepts.
@@ -30,12 +31,6 @@ const (
 )
 
 var knownMounts = []string{MountBaseline, MountInputs, MountWorkspace}
-
-var (
-	engagementRe = regexp.MustCompile(`^eng-[0-9]{4,}$`)
-	workerRe     = regexp.MustCompile(`^[a-z][a-z0-9-]{0,31}$`)
-	roleRe       = regexp.MustCompile(`^[a-z][a-z0-9-]{0,31}$`)
-)
 
 // Manifest is the access spec for one worker, written by the PM and
 // approved by the PO.
@@ -100,17 +95,17 @@ func (m *Manifest) check() error {
 	}
 	for _, f := range []struct {
 		name, value string
-		re          *regexp.Regexp
+		valid       func(string) bool
 		want        string
 	}{
-		{"engagement", m.Engagement, engagementRe, `"eng-" followed by at least 4 digits`},
-		{"worker", m.Worker, workerRe, "lowercase letters, digits and dashes, starting with a letter, at most 32 characters"},
-		{"role", m.Role, roleRe, "lowercase letters, digits and dashes, starting with a letter, at most 32 characters"},
+		{"engagement", m.Engagement, ids.ValidEngagement, ids.EngagementSyntax},
+		{"worker", m.Worker, ids.ValidWorker, ids.NameSyntax},
+		{"role", m.Role, ids.ValidRole, ids.NameSyntax},
 	} {
 		if f.value == "" {
 			return fmt.Errorf("missing required field %q", f.name)
 		}
-		if !f.re.MatchString(f.value) {
+		if !f.valid(f.value) {
 			return fmt.Errorf("%s %q is invalid: want %s", f.name, f.value, f.want)
 		}
 	}
@@ -146,7 +141,7 @@ func (m *Manifest) check() error {
 		}
 	}
 	for _, w := range m.InputsFrom {
-		if !workerRe.MatchString(w) {
+		if !ids.ValidWorker(w) {
 			return fmt.Errorf("inputs_from: %q is not a valid worker name", w)
 		}
 		if w == m.Worker {
