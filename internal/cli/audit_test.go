@@ -47,7 +47,7 @@ func TestAuditCommands(t *testing.T) {
 		{"verify tampered", []string{"audit", "verify", "-log", tampered}, 1, nil, nil,
 			"audit chain broken at seq 5 (line 5): hash does not match"},
 		{"verify missing file", []string{"audit", "verify", "-log", filepath.Join(dir, "nope")}, 1, nil, nil, "open audit log"},
-		{"verify needs -log", []string{"audit", "verify"}, 2, nil, nil, "usage:"},
+		{"verify without -log needs a token", []string{"audit", "verify"}, 1, nil, nil, "run `adim init`"},
 		{"show all", []string{"audit", "show", "-log", demoLog}, 0,
 			[]string{"SEQ  TIME", "engagement.created", "engagement.closed"}, nil, ""},
 		{"show worker", []string{"audit", "show", "-log", demoLog, "--worker", "tester-1"}, 0,
@@ -64,7 +64,7 @@ func TestAuditCommands(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			var stdout, stderr strings.Builder
-			code := Run(tt.args, &stdout, &stderr)
+			code := RunIO(tt.args, IO{In: strings.NewReader(""), Out: &stdout, Err: &stderr, Getenv: emptyEnv(t)})
 			if code != tt.wantCode {
 				t.Errorf("exit code = %d, want %d (stderr: %s)", code, tt.wantCode, stderr.String())
 			}

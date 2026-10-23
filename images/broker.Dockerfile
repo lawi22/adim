@@ -12,6 +12,10 @@ RUN CGO_ENABLED=0 go build -trimpath \
     -ldflags "-s -w -X github.com/lawi22/adim/internal/version.Version=${VERSION} -X github.com/lawi22/adim/internal/version.Commit=${COMMIT}" \
     -o /out/adimd ./cmd/adimd
 
-FROM gcr.io/distroless/static-debian12:nonroot
+# adimd runs as root: it holds the Docker socket, which is root-equivalent
+# anyway, and must chown each workspace to its worker's UID. It needs git
+# to export target repos.
+FROM alpine:3.22
+RUN apk add --no-cache git
 COPY --from=build /out/adimd /usr/local/bin/adimd
 ENTRYPOINT ["/usr/local/bin/adimd"]

@@ -15,17 +15,46 @@ import (
 
 const usage = `usage:
   adim version
+  adim init [-force]
+  adim engagement new -repo <name> [-commit <rev>]
+  adim engagement list
+  adim engagement show <engagement>
+  adim brief <engagement> <text...> | -f <file>
+  adim propose <engagement> [-rationale <text>] <manifest.yaml>...
+  adim approve <engagement> [-yes]
+  adim deny <engagement> -reason <text>
+  adim suspend <engagement> <worker>
+  adim terminate <engagement> <worker>
+  adim close <engagement>
   adim manifest render [-catalog file.cue] <manifest.yaml>
-  adim audit verify -log <audit.jsonl>
-  adim audit show -log <audit.jsonl> [--engagement eng-0001] [--worker coder-1]
+  adim audit verify [-log <audit.jsonl>]
+  adim audit show [-log <audit.jsonl>] [-engagement eng-0001] [-worker coder-1]
+
+Commands that talk to adimd read the PO token from $ADIM_HOME/token
+(default ~/.adim/token) and the address from $ADIM_ADDR
+(default http://127.0.0.1:7300).
 `
 
 // errUsage marks errors caused by bad arguments; Run exits 2 for them.
 var errUsage = errors.New("usage")
 
+// IO is what a command reads from and writes to.
+type IO struct {
+	In     io.Reader
+	Out    io.Writer
+	Err    io.Writer
+	Getenv func(string) string
+}
+
 // Run executes the adim command line and returns the process exit code.
-func Run(args []string, stdout, stderr io.Writer) int {
-	err := run(args, stdout, stderr)
+func Run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
+	return RunIO(args, IO{In: stdin, Out: stdout, Err: stderr, Getenv: os.Getenv})
+}
+
+// RunIO is Run with an explicit environment.
+func RunIO(args []string, rio IO) int {
+	stderr := rio.Err
+	err := run(args, rio)
 	switch {
 	case err == nil:
 		return 0
@@ -38,21 +67,38 @@ func Run(args []string, stdout, stderr io.Writer) int {
 	}
 }
 
-func run(args []string, stdout, stderr io.Writer) error {
+func run(args []string, rio IO) error {
 	if len(args) == 0 {
 		return errUsage
 	}
-	switch args[0] {
+	cmd, rest := args[0], args[1:]
+	switch cmd {
 	case "version", "-version", "--version":
-		_, err := fmt.Fprintln(stdout, version.String("adim"))
+		_, err := fmt.Fprintln(rio.Out, version.String("adim"))
 		return err
 	case "manifest":
-		if len(args) < 2 || args[1] != "render" {
+		if len(rest) < 1 || rest[0] != "render" {
 			return errUsage
 		}
-		return manifestRender(args[2:], stdout, stderr)
+		return manifestRender(rest[1:], rio.Out, rio.Err)
 	case "audit":
-		return auditCmd(args[1:], stdout, stderr)
+		return auditCmd(rest, rio)
+	case "init":
+		return initCmd(rest, rio)
+	case "engagement":
+		return engagementCmd(rest, rio)
+	case "brief":
+		return briefCmd(rest, rio)
+	case "propose":
+		return proposeCmd(rest, rio)
+	case "approve":
+		return approveCmd(rest, rio)
+	case "deny":
+		return denyCmd(rest, rio)
+	case "suspend", "terminate":
+		return workerCmd(cmd, rest, rio)
+	case "close":
+		return closeCmd(rest, rio)
 	default:
 		return errUsage
 	}

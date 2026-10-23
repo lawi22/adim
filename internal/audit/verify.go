@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"time"
 
 	"github.com/lawi22/adim/internal/canonjson"
@@ -66,6 +67,17 @@ func Verify(r io.Reader, visit func(Entry) error) (Head, error) {
 			}
 		}
 	}
+}
+
+// ReadFile verifies the log at path, calling visit for each verified
+// entry as Verify does.
+func ReadFile(path string, visit func(Entry) error) (Head, error) {
+	f, err := os.Open(path) //nolint:gosec // G304: callers pass the broker's own log path.
+	if err != nil {
+		return Head{}, fmt.Errorf("open audit log: %w", err)
+	}
+	defer func() { _ = f.Close() }()
+	return Verify(f, visit)
 }
 
 // checkLine verifies one line (without its newline) against the head of

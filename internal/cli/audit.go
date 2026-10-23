@@ -1,6 +1,8 @@
 package cli
 
 import (
+	"bytes"
+	"context"
 	"errors"
 	"flag"
 	"fmt"
@@ -14,56 +16,74 @@ import (
 	"github.com/lawi22/adim/internal/audit"
 )
 
-func auditCmd(args []string, stdout, stderr io.Writer) error {
+func auditCmd(args []string, rio IO) error {
 	if len(args) == 0 {
 		return errUsage
 	}
 	switch args[0] {
 	case "verify":
-		return auditVerify(args[1:], stdout, stderr)
+		return auditVerify(args[1:], rio)
 	case "show":
-		return auditShow(args[1:], stdout, stderr)
+		return auditShow(args[1:], rio)
 	default:
 		return errUsage
 	}
 }
 
-func auditVerify(args []string, stdout, stderr io.Writer) error {
+// openAudit returns the log at path, or, with no path, the log fetched
+// from adimd. Either way the caller verifies it.
+func openAudit(path string, rio IO) (io.ReadCloser, string, error) {
+	if path != "" {
+		f, err := openLog(path)
+		return f, path, err
+	}
+	c, err := newClient(rio)
+	if err != nil {
+		return nil, "", err
+	}
+	var buf bytes.Buffer
+	if err := c.AuditLog(context.Background(), &buf); err != nil {
+		return nil, "", err
+	}
+	return io.NopCloser(&buf), "adimd audit log", nil
+}
+
+func auditVerify(args []string, rio IO) error {
 	fs := flag.NewFlagSet("audit verify", flag.ContinueOnError)
-	fs.SetOutput(stderr)
-	logPath := fs.String("log", "", "audit log `file`")
-	if err := fs.Parse(args); err != nil || fs.NArg() != 0 || *logPath == "" {
+	fs.SetOutput(rio.Err)
+	logPath := fs.String("log", "", "audit log `file` (default: fetch from adimd)")
+	if err := fs.Parse(args); err != nil || fs.NArg() != 0 {
 		return errUsage
 	}
-	f, err := openLog(*logPath)
+	f, name, err := openAudit(*logPath, rio)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = f.Close() }()
 	head, err := audit.Verify(f, nil)
 	if err != nil {
-		return fmt.Errorf("%s: %w", *logPath, err)
+		return fmt.Errorf("%s: %w", name, err)
 	}
-	_, err = fmt.Fprintf(stdout, "audit log OK: %d entries\nhead: seq %d, hash %s\n", head.Seq, head.Seq, head.Hash)
+	_, err = fmt.Fprintf(rio.Out, "audit log OK: %d entries\nhead: seq %d, hash %s\n", head.Seq, head.Seq, head.Hash)
 	return err
 }
 
-func auditShow(args []string, stdout, stderr io.Writer) error {
+func auditShow(args []string, rio IO) error {
 	fs := flag.NewFlagSet("audit show", flag.ContinueOnError)
-	fs.SetOutput(stderr)
-	logPath := fs.String("log", "", "audit log `file`")
+	fs.SetOutput(rio.Err)
+	logPath := fs.String("log", "", "audit log `file` (default: fetch from adimd)")
 	engagement := fs.String("engagement", "", "only entries of this `engagement`")
 	worker := fs.String("worker", "", "only entries about this `worker`")
-	if err := fs.Parse(args); err != nil || fs.NArg() != 0 || *logPath == "" {
+	if err := fs.Parse(args); err != nil || fs.NArg() != 0 {
 		return errUsage
 	}
-	f, err := openLog(*logPath)
+	f, name, err := openAudit(*logPath, rio)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = f.Close() }()
 
-	tw := tabwriter.NewWriter(stdout, 0, 0, 2, ' ', 0)
+	tw := tabwriter.NewWriter(rio.Out, 0, 0, 2, ' ', 0)
 	_, _ = fmt.Fprintln(tw, "SEQ\tTIME\tENGAGEMENT\tACTOR\tEVENT\tDATA")
 	// Verify calls back only with entries it has already verified, so
 	// nothing after a break in the chain is ever shown.
@@ -83,7 +103,7 @@ func auditShow(args []string, stdout, stderr io.Writer) error {
 	}
 	var ce *audit.ChainError
 	if errors.As(verr, &ce) {
-		return fmt.Errorf("%s: %w; entries after seq %d are not shown", *logPath, verr, ce.Seq-1)
+		return fmt.Errorf("%s: %w; entries after seq %d are not shown", name, verr, ce.Seq-1)
 	}
 	return verr
 }

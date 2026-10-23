@@ -24,3 +24,7 @@ docs/PLAN.md before starting any task.
 
 ## Commands
 make build | make test | make lint | make integration | make smoke-linux-arm64
+
+`make integration` needs Docker running. It builds the agent images
+(`make images`) and runs the integration tests in a container that holds
+the Docker socket and a state volume, as adimd does.

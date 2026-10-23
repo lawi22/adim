@@ -48,7 +48,7 @@ func TestRun(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			var stdout, stderr strings.Builder
-			code := Run(tt.args, &stdout, &stderr)
+			code := RunIO(tt.args, IO{In: strings.NewReader(""), Out: &stdout, Err: &stderr, Getenv: emptyEnv(t)})
 			if code != tt.wantCode {
 				t.Errorf("exit code = %d, want %d (stderr: %s)", code, tt.wantCode, stderr.String())
 			}

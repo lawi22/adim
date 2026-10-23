@@ -1,4 +1,6 @@
-# M0 placeholders: both services print their version and exit.
+# Run `adim init` first: it writes the PO token hash this file mounts,
+# from $ADIM_HOME (default ~/.adim). ADIM_REPOS is the host directory
+# holding the target repos.
 name: adim
 
 services:
@@ -7,10 +9,18 @@ services:
       context: ..
       dockerfile: images/broker.Dockerfile
     image: adim/broker:dev
+    command: ["-listen", "0.0.0.0:7300"]
+    # The PO API is reachable from this machine only.
+    ports:
+      - "127.0.0.1:7300:7300"
     # Invariant 1: adimd is the only container with the Docker socket.
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
       - adim-state:/var/lib/adim
+      - ${ADIM_REPOS:?set ADIM_REPOS to the directory holding target repos}:/repos:ro
+    secrets:
+      - po_token_sha256
+    restart: unless-stopped
 
   adim-proxy:
     build:
@@ -22,9 +32,13 @@ services:
     #   - anthropic_api_key
 
 volumes:
+  # Named explicitly: worker mounts are subpaths of this volume.
   adim-state:
+    name: adim-state
 
-# M4:
-# secrets:
-#   anthropic_api_key:
-#     file: ./secrets/anthropic_api_key
+secrets:
+  po_token_sha256:
+    file: ${ADIM_HOME:-${HOME}/.adim}/po_token.sha256
+  # M4:
+  # anthropic_api_key:
+  #   file: ./secrets/anthropic_api_key

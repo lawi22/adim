@@ -8,6 +8,12 @@ linters:
     - misspell
     - revive
     - unconvert
+  exclusions:
+    rules:
+      # Test fixtures write files, run git and read temp paths by design.
+      # Production code keeps every gosec check.
+      - path: _test\.go
+        linters: [gosec]
 
 formatters:
   enable:

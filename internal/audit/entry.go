@@ -38,6 +38,10 @@ var Events = []string{
 	"model.call", "check.result", "report.submitted",
 	"iteration.rejected", "engagement.promoted", "engagement.closed",
 	"anchor.published",
+	// Not in PLAN.md's list; they log the two state transitions that no
+	// other event marks.
+	"engagement.started",   // approved -> running, once every worker is provisioned
+	"engagement.in_review", // running -> in_review, once no worker is left running
 }
 
 // Fixed actors; see ValidActor for the per-agent forms.
