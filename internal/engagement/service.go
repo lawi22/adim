@@ -43,6 +43,14 @@ type Config struct {
 	Retention time.Duration
 	Now       func() time.Time
 	Logger    *slog.Logger
+	// ProxyURL is where workers reach the model proxy.
+	ProxyURL string
+	// LimitInterval is how often time limits are checked; invariant 9
+	// needs it well under 10 seconds.
+	LimitInterval time.Duration
+	// ProxyCheckInterval is how often the proxy's attachment to every
+	// running worker's network is checked.
+	ProxyCheckInterval time.Duration
 	// NoChown leaves workspaces owned by the broker's own user, for unit
 	// tests that run without root. The broker never sets it.
 	NoChown bool
@@ -56,6 +64,8 @@ type Service struct {
 	layout sandbox.Layout
 
 	mu sync.Mutex
+	// tokens maps a proxy token's SHA-256 to its worker.
+	tokens map[string]workerRef
 
 	bg     context.Context
 	stop   context.CancelFunc
@@ -84,18 +94,30 @@ func New(cfg Config) (*Service, error) {
 	if cfg.Logger == nil {
 		cfg.Logger = slog.Default()
 	}
+	if cfg.ProxyURL == "" {
+		cfg.ProxyURL = DefaultProxyURL
+	}
+	if cfg.LimitInterval <= 0 {
+		cfg.LimitInterval = 2 * time.Second
+	}
+	if cfg.ProxyCheckInterval <= 0 {
+		cfg.ProxyCheckInterval = 30 * time.Second
+	}
 	bg, stop := context.WithCancel(context.Background())
 	s := &Service{
 		cfg:    cfg,
 		store:  store{dir: cfg.StateDir},
 		layout: sandbox.Layout{Root: cfg.StateDir},
+		tokens: map[string]workerRef{},
 		bg:     bg,
 		stop:   stop,
 	}
 	if err := s.reconcile(); err != nil {
 		stop()
+		s.wg.Wait()
 		return nil, err
 	}
+	s.wg.Go(s.limitLoop)
 	return s, nil
 }
 
@@ -519,6 +541,10 @@ func (s *Service) provisionWorker(ctx context.Context, e *Engagement, r *manifes
 	if err != nil {
 		return err
 	}
+	token, tokenHash, err := newToken()
+	if err != nil {
+		return err
+	}
 	spec := runtime.Spec{
 		Engagement: e.ID,
 		Worker:     m.Worker,
@@ -526,6 +552,7 @@ func (s *Service) provisionWorker(ctx context.Context, e *Engagement, r *manifes
 		Image:      r.Image,
 		Env: map[string]string{
 			"ADIM_ENGAGEMENT": e.ID, "ADIM_WORKER": m.Worker, "ADIM_ROLE": m.Role, "ADIM_MODEL": m.Model,
+			"ADIM_PROXY_URL": s.cfg.ProxyURL, "ADIM_PROXY_TOKEN": token,
 		},
 		Limits: s.cfg.Limits,
 	}
@@ -549,12 +576,17 @@ func (s *Service) provisionWorker(ctx context.Context, e *Engagement, r *manifes
 	if err != nil {
 		return fmt.Errorf("provision %s/%s: %w", e.ID, m.Worker, err)
 	}
+	// The time limit starts once the container does.
+	deadline := s.cfg.Now().UTC().Add(time.Duration(m.TTLMinutes) * time.Minute).Truncate(time.Second)
 	e.Workers[m.Worker] = &Worker{
 		Name: m.Worker, Role: m.Role, UID: uid, ManifestHash: r.Hash, Handle: h, State: WorkerRunning,
+		Model: m.Model, TokenBudget: int64(m.TokenBudget), Deadline: deadline, TokenHash: tokenHash,
 	}
+	s.tokens[tokenHash] = workerRef{engagement: e.ID, worker: m.Worker}
 	return s.log(ctx, e.ID, audit.ActorBroker, "worker.provisioned", map[string]any{
 		"worker": m.Worker, "role": m.Role, "uid": uid, "image": r.Image,
 		"manifest_sha256": r.Hash, "container_id": h.ContainerID, "network": h.Network,
+		"model": m.Model, "token_budget": m.TokenBudget, "deadline": deadline.Format(time.RFC3339),
 	})
 }
 
@@ -703,14 +735,22 @@ func (s *Service) Suspend(ctx context.Context, id, worker, actor string) (*Engag
 	if w.State == WorkerSuspended {
 		return nil, fmt.Errorf("%w: worker %s/%s is already suspended", ErrState, id, worker)
 	}
+	return e, s.suspend(ctx, e, w, actor, "requested")
+}
+
+// suspend pauses a running worker, which also revokes its proxy token.
+// Called with s.mu held.
+func (s *Service) suspend(ctx context.Context, e *Engagement, w *Worker, actor, reason string) error {
 	if err := s.cfg.Runtime.Pause(ctx, w.Handle); err != nil {
-		return nil, fmt.Errorf("suspend %s/%s: %w", id, worker, err)
+		return fmt.Errorf("suspend %s/%s: %w", e.ID, w.Name, err)
 	}
-	if err := s.log(ctx, id, actor, "worker.suspended", map[string]any{"worker": worker}); err != nil {
-		return nil, err
+	if err := s.log(ctx, e.ID, actor, "worker.suspended", map[string]any{
+		"worker": w.Name, "reason": reason, "token_revoked": true,
+	}); err != nil {
+		return err
 	}
 	w.State = WorkerSuspended
-	return e, s.store.save(e)
+	return s.store.save(e)
 }
 
 // Terminate stops and removes a worker's container. Its workspace stays
@@ -791,6 +831,11 @@ func (s *Service) reconcile() error {
 		return err
 	}
 	for _, e := range engagements {
+		for name, w := range e.Workers {
+			if w.TokenHash != "" {
+				s.tokens[w.TokenHash] = workerRef{engagement: e.ID, worker: name}
+			}
+		}
 		if e.State != Running {
 			continue
 		}
@@ -804,6 +849,9 @@ func (s *Service) reconcile() error {
 			}
 			if st.Exists && (st.Running || st.Paused) {
 				s.watch(e.ID, name, w.Handle)
+				if err := s.cfg.Runtime.ConnectProxy(s.bg, w.Handle); err != nil {
+					s.cfg.Logger.Error("reconcile: connect proxy", "engagement", e.ID, "worker", name, "err", err)
+				}
 				continue
 			}
 			if err := s.workerExited(e.ID, name, st.ExitCode); err != nil {

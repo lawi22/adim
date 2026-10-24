@@ -74,6 +74,12 @@ type env struct {
 
 func newEnv(t *testing.T, rt runtime.Runtime, stateDir string) *env {
 	t.Helper()
+	return newEnvWith(t, rt, stateDir, nil)
+}
+
+// newEnvWith is newEnv with a chance to change the config first.
+func newEnvWith(t *testing.T, rt runtime.Runtime, stateDir string, edit func(*Config)) *env {
+	t.Helper()
 	if stateDir == "" {
 		stateDir = t.TempDir()
 	}
@@ -97,6 +103,9 @@ func newEnv(t *testing.T, rt runtime.Runtime, stateDir string) *env {
 		StateDir: stateDir, Repos: sandbox.Repos{Root: repos}, Catalog: cat, Runtime: rt,
 		Audit: log, AuditPath: logPath, UIDMin: 70000, UIDMax: 70009,
 		NoChown: os.Geteuid() != 0,
+	}
+	if edit != nil {
+		edit(&e.cfg)
 	}
 	e.svc, err = New(e.cfg)
 	if err != nil {

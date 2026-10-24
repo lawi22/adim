@@ -27,6 +27,9 @@ func run() int {
 	flag.StringVar(&cfg.TokenHashFile, "po-token-sha256", "/run/secrets/po_token_sha256", "`file` holding the PO token's SHA-256")
 	flag.IntVar(&cfg.UIDMin, "uid-min", 70000, "lowest worker `uid`")
 	flag.IntVar(&cfg.UIDMax, "uid-max", 79999, "highest worker `uid`")
+	flag.StringVar(&cfg.ProxySocket, "proxy-socket", "/run/adim-proxy/proxy.sock", "unix `socket` the proxy calls adimd on")
+	flag.StringVar(&cfg.ProxyContainer, "proxy-container", "adim-proxy", "the proxy's container `name`")
+	flag.StringVar(&cfg.ProxyURL, "proxy-url", "http://adim-proxy:8080", "`URL` workers reach the proxy at")
 	flag.Parse()
 	if *showVersion {
 		fmt.Println(version.String("adimd"))

@@ -17,6 +17,7 @@ import (
 	"github.com/lawi22/adim/internal/engagement"
 	"github.com/lawi22/adim/internal/manifest"
 	"github.com/lawi22/adim/internal/poapi"
+	"github.com/lawi22/adim/internal/proxyapi"
 	"github.com/lawi22/adim/internal/runtime"
 	"github.com/lawi22/adim/internal/sandbox"
 )
@@ -30,6 +31,9 @@ type Config struct {
 	CatalogFile    string // empty: the built-in catalog
 	TokenHashFile  string // SHA-256 of the PO token
 	UIDMin, UIDMax int
+	ProxySocket    string // unix socket the proxy reaches adimd on
+	ProxyContainer string // the proxy's container, attached to worker networks
+	ProxyURL       string // where workers reach the proxy
 	Logger         *slog.Logger
 }
 
@@ -57,7 +61,7 @@ func Run(ctx context.Context, cfg Config) error {
 	}
 	defer func() { _ = alog.Close() }()
 
-	rt, err := runtime.NewDocker(cfg.StateVolume, "")
+	rt, err := runtime.NewDocker(runtime.DockerConfig{StateVolume: cfg.StateVolume, ProxyContainer: cfg.ProxyContainer})
 	if err != nil {
 		return err
 	}
@@ -69,7 +73,7 @@ func Run(ctx context.Context, cfg Config) error {
 	svc, err := engagement.New(engagement.Config{
 		StateDir: cfg.StateDir, Repos: sandbox.Repos{Root: cfg.ReposDir}, Catalog: cat,
 		Runtime: rt, Audit: alog, AuditPath: auditPath,
-		UIDMin: cfg.UIDMin, UIDMax: cfg.UIDMax, Logger: log,
+		UIDMin: cfg.UIDMin, UIDMax: cfg.UIDMax, Logger: log, ProxyURL: cfg.ProxyURL,
 	})
 	if err != nil {
 		return err
@@ -90,11 +94,24 @@ func Run(ctx context.Context, cfg Config) error {
 	if err != nil {
 		return fmt.Errorf("listen %s: %w", cfg.Listen, err)
 	}
-	log.Info("adimd ready", "listen", ln.Addr().String(), "state", cfg.StateDir, "audit_head", alog.Head().Seq)
+	proxyLn, err := proxyapi.Listen(cfg.ProxySocket)
+	if err != nil {
+		_ = ln.Close()
+		return err
+	}
+	proxySrv := &http.Server{
+		Handler:           proxyapi.Handler(svc.ProxyLedger(), log),
+		ReadHeaderTimeout: 10 * time.Second,
+		ReadTimeout:       30 * time.Second,
+		WriteTimeout:      30 * time.Second,
+	}
+	log.Info("adimd ready", "listen", ln.Addr().String(), "proxy_socket", cfg.ProxySocket,
+		"state", cfg.StateDir, "audit_head", alog.Head().Seq)
 
 	go purgeLoop(ctx, svc, log)
-	errc := make(chan error, 1)
+	errc := make(chan error, 2)
 	go func() { errc <- srv.Serve(ln) }()
+	go func() { errc <- proxySrv.Serve(proxyLn) }()
 	select {
 	case <-ctx.Done():
 	case err := <-errc:
@@ -102,7 +119,8 @@ func Run(ctx context.Context, cfg Config) error {
 	}
 	shutdownCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
 	defer cancel()
-	if err := srv.Shutdown(shutdownCtx); err != nil && !errors.Is(err, http.ErrServerClosed) {
+	err = errors.Join(srv.Shutdown(shutdownCtx), proxySrv.Shutdown(shutdownCtx))
+	if err != nil && !errors.Is(err, http.ErrServerClosed) {
 		return fmt.Errorf("shutdown: %w", err)
 	}
 	return nil

@@ -90,6 +90,16 @@ type Worker struct {
 	Handle       runtime.Handle `json:"handle"`
 	State        WorkerState    `json:"state"`
 	ExitCode     *int           `json:"exit_code,omitempty"`
+	// Model, TokenBudget and Deadline come from the approved manifest.
+	Model       string    `json:"model"`
+	TokenBudget int64     `json:"token_budget"`
+	Deadline    time.Time `json:"deadline"`
+	// TokenHash is the SHA-256 of the worker's proxy token; the token
+	// itself is only ever in the worker's environment.
+	TokenHash  string `json:"token_sha256"`
+	TokensUsed int64  `json:"tokens_used"`
+	Calls      int64  `json:"calls"`
+	Denials    int64  `json:"denials"`
 }
 
 // Errors returned by the service, for callers to map to responses.

@@ -221,14 +221,19 @@ func printEngagement(w io.Writer, e *engagement.Engagement) error {
 	if len(e.Workers) > 0 {
 		_, _ = fmt.Fprintln(w)
 		tw = tabwriter.NewWriter(w, 0, 0, 2, ' ', 0)
-		_, _ = fmt.Fprintln(tw, "WORKER\tROLE\tUID\tSTATE\tEXIT")
+		_, _ = fmt.Fprintln(tw, "WORKER\tROLE\tUID\tSTATE\tEXIT\tMODEL\tTOKENS\tCALLS\tDEADLINE")
 		for _, name := range slices.Sorted(maps.Keys(e.Workers)) {
 			wk := e.Workers[name]
 			exit := "-"
 			if wk.ExitCode != nil {
 				exit = fmt.Sprint(*wk.ExitCode)
 			}
-			_, _ = fmt.Fprintf(tw, "%s\t%s\t%d\t%s\t%s\n", wk.Name, wk.Role, wk.UID, wk.State, exit)
+			deadline := "-"
+			if !wk.Deadline.IsZero() {
+				deadline = wk.Deadline.Local().Format("2006-01-02 15:04 MST")
+			}
+			_, _ = fmt.Fprintf(tw, "%s\t%s\t%d\t%s\t%s\t%s\t%d/%d\t%d\t%s\n", wk.Name, wk.Role, wk.UID, wk.State, exit,
+				wk.Model, wk.TokensUsed, wk.TokenBudget, wk.Calls, deadline)
 		}
 		return tw.Flush()
 	}

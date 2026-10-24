@@ -26,6 +26,7 @@ type Fake struct {
 	order      []string
 	// FailWorker makes provisioning of the named worker fail.
 	FailWorker string
+	proxyCalls int
 }
 
 // New returns an empty fake runtime.
@@ -124,6 +125,24 @@ func (f *Fake) Status(_ context.Context, h runtime.Handle) (runtime.Status, erro
 	default:
 		return runtime.Status{Exists: true, Running: !c.Paused, Paused: c.Paused}, nil
 	}
+}
+
+// ConnectProxy counts the calls; the fake has no networks.
+func (f *Fake) ConnectProxy(_ context.Context, h runtime.Handle) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if c := f.containers[h.ContainerID]; c == nil || c.Gone {
+		return runtime.ErrNotFound
+	}
+	f.proxyCalls++
+	return nil
+}
+
+// ProxyConnects returns how often ConnectProxy was called.
+func (f *Fake) ProxyConnects() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.proxyCalls
 }
 
 // Exit makes a container stop with code.

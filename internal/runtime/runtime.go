@@ -23,6 +23,10 @@ const (
 	LabelUID        = "adim.uid"
 )
 
+// ProxyAlias is the name workers reach the model proxy by, on their own
+// network.
+const ProxyAlias = "adim-proxy"
+
 // MinUID is the lowest UID a worker may run as.
 const MinUID = 1000
 
@@ -94,6 +98,9 @@ type Runtime interface {
 	// Wait blocks until the container stops and returns its exit code.
 	Wait(ctx context.Context, h Handle) (int, error)
 	Status(ctx context.Context, h Handle) (Status, error)
+	// ConnectProxy attaches the model proxy to the worker's network if it
+	// is not attached already, e.g. after the proxy was recreated.
+	ConnectProxy(ctx context.Context, h Handle) error
 }
 
 // Name returns the container and network name for a worker.

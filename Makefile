@@ -31,14 +31,17 @@ lint:
 	go vet ./...
 	golangci-lint run
 
-# Images agents run in. adim/agent-go:dev is the M3 placeholder.
+# Images agents run in, and the proxy. adim/agent-go:dev is the M3
+# placeholder until M5.
 images:
 	docker build -q -t adim/agent-go:dev -f images/agent.Dockerfile . >/dev/null
+	docker build -q -t adim/proxy:dev -f images/proxy.Dockerfile . >/dev/null
 	docker build -q -t adim/itest:dev -f images/itest.Dockerfile . >/dev/null
 	docker image inspect alpine:3.22 >/dev/null 2>&1 || docker pull -q alpine:3.22 >/dev/null
 
 # Integration tests run in a container in the broker's place: with the
-# Docker socket and a state volume, as adimd runs in deploy/compose.yaml.
+# Docker socket, a state volume and the proxy socket volume, as adimd runs
+# in deploy/compose.yaml. The tests start their own scripted proxy.
 DOCKER_ARCH = $(shell docker version -f '{{.Server.Arch}}')
 ITEST_PKGS  := ./internal/engagement
 integration: images
@@ -48,12 +51,15 @@ integration: images
 			-o bin/itest/$$(basename $$p).test $$p || exit 1; \
 	done
 	docker volume create adim-itest >/dev/null
+	docker volume create adim-itest-proxy >/dev/null
 	@for t in bin/itest/*.test; do \
 		docker run --rm \
 			-v /var/run/docker.sock:/var/run/docker.sock \
 			-v adim-itest:/var/lib/adim \
+			-v adim-itest-proxy:/run/adim-proxy \
 			-v "$(CURDIR)/bin/itest:/itest:ro" \
 			-e ADIM_ITEST_STATE=/var/lib/adim -e ADIM_ITEST_VOLUME=adim-itest \
+			-e ADIM_ITEST_PROXY_DIR=/run/adim-proxy -e ADIM_ITEST_PROXY_VOLUME=adim-itest-proxy \
 			adim/itest:dev /itest/$$(basename $$t) -test.v -test.count=1 -test.timeout=10m \
 			|| exit 1; \
 	done

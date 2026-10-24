@@ -18,28 +18,38 @@ import (
 
 // Docker is a Runtime backed by the Docker Engine API.
 type Docker struct {
-	c            *client.Client
-	stateVolume  string
-	volumePrefix string
+	c   *client.Client
+	cfg DockerConfig
+}
+
+// DockerConfig configures the Docker runtime.
+type DockerConfig struct {
+	// StateVolume is the named volume holding the broker's state, from
+	// which worker mounts are subpaths.
+	StateVolume string
+	// VolumePrefix is where the broker's state dir sits inside that
+	// volume: empty when the volume is mounted as the state dir itself,
+	// as in adimd.
+	VolumePrefix string
+	// ProxyContainer is the model proxy's container, attached to every
+	// worker network under ProxyAlias. Empty runs workers without one.
+	ProxyContainer string
 }
 
 // NewDocker connects to Docker using the standard environment
-// (DOCKER_HOST, or the default socket). stateVolume is the named volume
-// holding the broker's state, from which worker mounts are subpaths.
-// volumePrefix is where the broker's state dir sits inside that volume:
-// empty when the volume is mounted as the state dir itself, as in adimd.
-func NewDocker(stateVolume, volumePrefix string) (*Docker, error) {
-	if stateVolume == "" {
+// (DOCKER_HOST, or the default socket).
+func NewDocker(cfg DockerConfig) (*Docker, error) {
+	if cfg.StateVolume == "" {
 		return nil, errors.New("docker runtime: no state volume")
 	}
-	if volumePrefix != "" && (path.Clean(volumePrefix) != volumePrefix || path.IsAbs(volumePrefix) || strings.HasPrefix(volumePrefix, "..")) {
-		return nil, fmt.Errorf("docker runtime: volume prefix %q is not a clean relative path", volumePrefix)
+	if p := cfg.VolumePrefix; p != "" && (path.Clean(p) != p || path.IsAbs(p) || strings.HasPrefix(p, "..")) {
+		return nil, fmt.Errorf("docker runtime: volume prefix %q is not a clean relative path", p)
 	}
 	c, err := client.New(client.FromEnv) // negotiates the API version by default
 	if err != nil {
 		return nil, fmt.Errorf("docker client: %w", err)
 	}
-	return &Docker{c: c, stateVolume: stateVolume, volumePrefix: volumePrefix}, nil
+	return &Docker{c: c, cfg: cfg}, nil
 }
 
 // Client exposes the Docker client, for inspection in tests.
@@ -71,7 +81,11 @@ func (d *Docker) Provision(ctx context.Context, s Spec) (Handle, error) {
 	}); err != nil {
 		return Handle{}, fmt.Errorf("create network %s: %w", name, err)
 	}
-	cfg, hostCfg := containerConfig(&s), HostConfig(&s, d.stateVolume, d.volumePrefix)
+	if err := d.ConnectProxy(ctx, h); err != nil {
+		_ = d.Remove(context.WithoutCancel(ctx), h)
+		return Handle{}, err
+	}
+	cfg, hostCfg := containerConfig(&s), HostConfig(&s, d.cfg.StateVolume, d.cfg.VolumePrefix)
 	res, err := d.c.ContainerCreate(ctx, client.ContainerCreateOptions{
 		Name:       name,
 		Config:     cfg,
@@ -163,11 +177,47 @@ func (d *Docker) Pause(ctx context.Context, h Handle) error {
 	return nil
 }
 
-// Remove force-removes the container, then its network.
+// ConnectProxy attaches the proxy container to the worker's network,
+// unless it is attached already or no proxy is configured.
+func (d *Docker) ConnectProxy(ctx context.Context, h Handle) error {
+	if d.cfg.ProxyContainer == "" || h.Network == "" {
+		return nil
+	}
+	res, err := d.c.NetworkInspect(ctx, h.Network, client.NetworkInspectOptions{})
+	if cerrdefs.IsNotFound(err) {
+		return ErrNotFound
+	}
+	if err != nil {
+		return fmt.Errorf("inspect network %s: %w", h.Network, err)
+	}
+	for _, ep := range res.Network.Containers {
+		if ep.Name == d.cfg.ProxyContainer {
+			return nil
+		}
+	}
+	if _, err := d.c.NetworkConnect(ctx, h.Network, client.NetworkConnectOptions{
+		Container:      d.cfg.ProxyContainer,
+		EndpointConfig: &network.EndpointSettings{Aliases: []string{ProxyAlias}},
+	}); err != nil {
+		return fmt.Errorf("connect proxy %s to %s: %w", d.cfg.ProxyContainer, h.Network, err)
+	}
+	return nil
+}
+
+// Remove force-removes the container, detaches the proxy from the
+// network, and removes the network.
 func (d *Docker) Remove(ctx context.Context, h Handle) error {
 	if h.ContainerID != "" {
 		if _, err := d.c.ContainerRemove(ctx, h.ContainerID, client.ContainerRemoveOptions{Force: true}); err != nil && !cerrdefs.IsNotFound(err) {
 			return fmt.Errorf("remove container %s: %w", h.ContainerID, err)
+		}
+	}
+	if h.Network != "" && d.cfg.ProxyContainer != "" {
+		// Docker refuses to remove a network with endpoints; a proxy that
+		// is gone or was never attached is fine.
+		_, err := d.c.NetworkDisconnect(ctx, h.Network, client.NetworkDisconnectOptions{Container: d.cfg.ProxyContainer, Force: true})
+		if err != nil && !cerrdefs.IsNotFound(err) && !strings.Contains(err.Error(), "is not connected") {
+			return fmt.Errorf("disconnect proxy from %s: %w", h.Network, err)
 		}
 	}
 	if h.Network != "" {

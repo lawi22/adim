@@ -52,21 +52,38 @@ type dockerEnv struct {
 	*env
 	docker *runtime.Docker
 	cmds   *cmdOverride
+	proxy  *itestProxy
+}
+
+// envOptions adjust a test environment before the service starts.
+type envOptions struct {
+	scripts map[string]string // scripted model: file name -> content
+	config  func(*Config)
 }
 
 func newDockerEnv(t *testing.T) *dockerEnv {
 	t.Helper()
+	return newDockerEnvWith(t, envOptions{})
+}
+
+// newDockerEnvWith starts a test environment: a state dir in the state
+// volume, a scripted adim-proxy container, and the service, which serves
+// the proxy's socket as adimd does.
+func newDockerEnvWith(t *testing.T, opts envOptions) *dockerEnv {
+	t.Helper()
 	root, volume := os.Getenv("ADIM_ITEST_STATE"), os.Getenv("ADIM_ITEST_VOLUME")
-	if root == "" || volume == "" {
+	proxyRoot, proxyVolume := os.Getenv("ADIM_ITEST_PROXY_DIR"), os.Getenv("ADIM_ITEST_PROXY_VOLUME")
+	if root == "" || volume == "" || proxyRoot == "" || proxyVolume == "" {
 		t.Fatal("run integration tests with `make integration`")
 	}
 	name := strings.ToLower(strings.NewReplacer("/", "-", " ", "-").Replace(t.Name()))
-	dir := filepath.Join(root, fmt.Sprintf("%s-%d", name, time.Now().UnixNano()))
+	name = fmt.Sprintf("%s-%d", name, time.Now().UnixNano())
+	dir := filepath.Join(root, name)
 	prefix, err := filepath.Rel(root, dir)
 	if err != nil {
 		t.Fatal(err)
 	}
-	d, err := runtime.NewDocker(volume, prefix)
+	d, err := runtime.NewDocker(runtime.DockerConfig{StateVolume: volume, VolumePrefix: prefix, ProxyContainer: itestProxyName})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -74,9 +91,14 @@ func newDockerEnv(t *testing.T) *dockerEnv {
 	// audit verification.
 	t.Cleanup(func() { _ = os.RemoveAll(dir) })
 	removeManaged(t, d.Client())
+	if opts.scripts == nil {
+		opts.scripts = map[string]string{"default.jsonl": scriptedHello}
+	}
+	proxy := startProxy(t, d.Client(), filepath.Join(proxyRoot, name), proxyVolume, name, opts.scripts)
 	cmds := &cmdOverride{Runtime: d, cmds: map[string][]string{}}
-	de := &dockerEnv{docker: d, cmds: cmds}
-	de.env = newEnv(t, cmds, dir)
+	de := &dockerEnv{docker: d, cmds: cmds, proxy: proxy}
+	de.env = newEnvWith(t, cmds, dir, opts.config)
+	proxy.serve(t, de.svc)
 	// Registered after newEnv, so it runs before newEnv's cleanup.
 	t.Cleanup(func() {
 		assertNoSocket(t, d.Client())
@@ -97,7 +119,8 @@ func managed(t *testing.T, c *client.Client) []container.Summary {
 	return res.Items
 }
 
-// removeManaged removes containers and networks left by earlier runs.
+// removeManaged removes containers and networks left by earlier runs,
+// detaching any proxy still attached to those networks.
 func removeManaged(t *testing.T, c *client.Client) {
 	t.Helper()
 	ctx := context.Background()
@@ -109,6 +132,11 @@ func removeManaged(t *testing.T, c *client.Client) {
 		t.Fatal(err)
 	}
 	for _, n := range nets.Items {
+		if res, err := c.NetworkInspect(ctx, n.ID, client.NetworkInspectOptions{}); err == nil {
+			for id := range res.Network.Containers {
+				_, _ = c.NetworkDisconnect(ctx, n.ID, client.NetworkDisconnectOptions{Container: id, Force: true})
+			}
+		}
 		_, _ = c.NetworkRemove(ctx, n.ID, client.NetworkRemoveOptions{})
 	}
 }
@@ -211,6 +239,9 @@ func TestApprovedManifestEditsWorkspace(t *testing.T) {
 		"- write the root filesystem: no",
 		"- see the Docker socket: no",
 		"- see the audit log: no",
+		"- call the model with its token: yes",
+		"- call the model with a forged token: no",
+		"- reach the internet: no",
 	} {
 		if !strings.Contains(string(report), want) {
 			t.Errorf("report missing %q:\n%s", want, report)
@@ -238,6 +269,9 @@ func TestApprovedManifestEditsWorkspace(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(de.state, "archive", id, "workers/coder-1/workspace/ADIM_PLACEHOLDER.md")); err != nil {
 		t.Errorf("workspace not archived: %v", err)
+	}
+	if calls := de.entries(t, id, "model.call"); len(calls) != 1 || calls[0]["tokens"] != 20.0 {
+		t.Errorf("model.call entries = %v, want the placeholder's one call", calls)
 	}
 }
 
@@ -288,10 +322,15 @@ func TestInvariant2(t *testing.T) {
 		if !nres.Network.Internal {
 			t.Errorf("%s: network %s is not internal", name, w.Handle.Network)
 		}
-		if name == "coder-1" { // still running, so its endpoint is listed
-			if len(nres.Network.Containers) != 1 {
-				t.Errorf("%s: network has %d members, want 1", name, len(nres.Network.Containers))
+		// The network holds the worker, while it runs, and the proxy;
+		// nothing else.
+		for cid, ep := range nres.Network.Containers {
+			if cid != w.Handle.ContainerID && ep.Name != itestProxyName {
+				t.Errorf("%s: network %s has member %s", name, w.Handle.Network, ep.Name)
 			}
+		}
+		if name == "coder-1" && len(nres.Network.Containers) != 2 { // still running, so its endpoint is listed
+			t.Errorf("%s: network has %d members, want the worker and the proxy", name, len(nres.Network.Containers))
 		}
 	}
 	if code := de.exitCode(t, id, "coder-2"); code != 0 {
