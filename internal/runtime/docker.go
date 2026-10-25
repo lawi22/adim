@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	cerrdefs "github.com/containerd/errdefs"
 	"github.com/moby/moby/api/pkg/stdcopy"
@@ -400,9 +401,33 @@ func (d *Docker) RemoveChecks(ctx context.Context, engagement string) error {
 		return fmt.Errorf("list checks of %s: %w", engagement, err)
 	}
 	for _, c := range res.Items {
-		if _, err := d.c.ContainerRemove(ctx, c.ID, client.ContainerRemoveOptions{Force: true}); err != nil && !cerrdefs.IsNotFound(err) {
+		_, err := d.c.ContainerRemove(ctx, c.ID, client.ContainerRemoveOptions{Force: true})
+		switch {
+		case err == nil, cerrdefs.IsNotFound(err):
+		case cerrdefs.IsConflict(err) || strings.Contains(err.Error(), "already in progress"):
+			// RunCheck is removing it too; wait until it is gone.
+			if err := d.waitRemoved(ctx, c.ID); err != nil {
+				return fmt.Errorf("remove check %s: %w", c.ID, err)
+			}
+		default:
 			return fmt.Errorf("remove check %s: %w", c.ID, err)
 		}
 	}
 	return nil
+}
+
+// waitRemoved blocks until a container no longer exists.
+func (d *Docker) waitRemoved(ctx context.Context, id string) error {
+	ctx, cancel := context.WithTimeout(ctx, time.Minute)
+	defer cancel()
+	res := d.c.ContainerWait(ctx, id, client.ContainerWaitOptions{Condition: container.WaitConditionRemoved})
+	select {
+	case <-res.Result:
+		return nil
+	case err := <-res.Error:
+		if cerrdefs.IsNotFound(err) {
+			return nil
+		}
+		return err
+	}
 }
