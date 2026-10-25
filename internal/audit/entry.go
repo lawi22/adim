@@ -42,6 +42,8 @@ var Events = []string{
 	// other event marks.
 	"engagement.started",   // approved -> running, once every worker is provisioned
 	"engagement.in_review", // running -> in_review, once no worker is left running
+	"amendment.denied",     // the PO refused an amendment; nothing changes
+	"inputs.snapshot",      // a worker's inputs were copied from another's workspace
 }
 
 // Fixed actors; see ValidActor for the per-agent forms.

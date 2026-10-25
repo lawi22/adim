@@ -11,8 +11,10 @@ import (
 	"errors"
 	"fmt"
 	"path"
+	"regexp"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // Labels set on every container and network the broker creates.
@@ -21,6 +23,7 @@ const (
 	LabelEngagement = "adim.engagement"
 	LabelWorker     = "adim.worker"
 	LabelUID        = "adim.uid"
+	LabelCheck      = "adim.check"
 )
 
 // ProxyAlias is the name workers reach the model proxy by, on their own
@@ -35,7 +38,13 @@ const (
 	TargetBaseline  = "/baseline"
 	TargetWorkspace = "/workspace"
 	TargetInputs    = "/inputs"
+	// TargetCheck is where a check container sees what it checks.
+	TargetCheck = "/check"
 )
+
+// CheckUID is the user check containers run as. Checks get no writable
+// mounts, so they need no identity of their own.
+const CheckUID = 65534
 
 // Mount is a subpath of the state volume mounted into a worker.
 type Mount struct {
@@ -88,10 +97,64 @@ type Status struct {
 	ExitCode int
 }
 
+// CheckSpec describes a one-shot check container: offline, hardened like
+// a worker, with only read-only mounts. Its image and command come from
+// the catalog or the broker, never from an agent.
+type CheckSpec struct {
+	Engagement string
+	Name       string // which check, e.g. "secrets"; a label and part of the container name
+	Image      string
+	Cmd        []string // entrypoint and arguments
+	WorkDir    string
+	Mounts     []Mount
+	Limits     Limits
+	Timeout    time.Duration
+	MaxOutput  int // bytes of combined stdout and stderr kept
+}
+
+// CheckResult is how a check container ended.
+type CheckResult struct {
+	ExitCode  int
+	Output    []byte
+	Truncated bool // output went past MaxOutput; the middle was dropped
+	TimedOut  bool
+}
+
+// Validate checks a check spec before anything is created.
+func (c *CheckSpec) Validate() error {
+	if !checkNameRe.MatchString(c.Name) {
+		return fmt.Errorf("check %q: invalid name", c.Name)
+	}
+	if c.Image == "" || len(c.Cmd) == 0 {
+		return fmt.Errorf("check %s: no image or command", c.Name)
+	}
+	if c.Timeout <= 0 || c.MaxOutput <= 0 {
+		return fmt.Errorf("check %s: timeout and output limit must be positive", c.Name)
+	}
+	if c.Limits.MemoryBytes <= 0 || c.Limits.NanoCPUs <= 0 || c.Limits.Pids <= 0 || c.Limits.TmpfsBytes <= 0 {
+		return fmt.Errorf("check %s: every resource limit must be positive", c.Name)
+	}
+	for _, m := range c.Mounts {
+		if !m.ReadOnly {
+			return fmt.Errorf("check %s: mount %s must be read-only", c.Name, m.Target)
+		}
+		if m.Target != TargetCheck && !strings.HasPrefix(m.Target, TargetCheck+"/") || path.Clean(m.Target) != m.Target {
+			return fmt.Errorf("check %s: mount target %q is not under %s", c.Name, m.Target, TargetCheck)
+		}
+		if clean := path.Clean(m.Subpath); clean != m.Subpath || !strings.HasPrefix(clean, "sandboxes/") {
+			return fmt.Errorf("check %s: mount subpath %q is not a clean path under sandboxes/", c.Name, m.Subpath)
+		}
+	}
+	return nil
+}
+
+var checkNameRe = regexp.MustCompile(`^[a-z][a-z0-9-]{0,31}$`)
+
 // Runtime is what the broker needs from a container engine.
 type Runtime interface {
 	Provision(ctx context.Context, s Spec) (Handle, error)
 	Pause(ctx context.Context, h Handle) error
+	Unpause(ctx context.Context, h Handle) error
 	// Remove deletes the container and its network. It succeeds if they
 	// are already gone.
 	Remove(ctx context.Context, h Handle) error
@@ -101,6 +164,11 @@ type Runtime interface {
 	// ConnectProxy attaches the model proxy to the worker's network if it
 	// is not attached already, e.g. after the proxy was recreated.
 	ConnectProxy(ctx context.Context, h Handle) error
+	// RunCheck runs a check container to completion and removes it.
+	RunCheck(ctx context.Context, c CheckSpec) (*CheckResult, error)
+	// RemoveChecks force-removes every check container of an engagement,
+	// for a close that interrupts its checks.
+	RemoveChecks(ctx context.Context, engagement string) error
 }
 
 // Name returns the container and network name for a worker.

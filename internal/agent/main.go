@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"strconv"
 	"strings"
 	"time"
 
@@ -34,7 +35,9 @@ func Main(ctx context.Context, getenv func(string) string, environ []string, std
 		Model:      getenv("ADIM_MODEL"),
 		Brief:      getenv("ADIM_BRIEF"),
 		Purpose:    getenv("ADIM_PURPOSE"),
+		Feedback:   getenv("ADIM_FEEDBACK"),
 	}
+	task.Iteration, _ = strconv.Atoi(getenv("ADIM_ITERATION"))
 	url, token := getenv("ADIM_PROXY_URL"), getenv("ADIM_PROXY_TOKEN")
 	if task.Model == "" || url == "" || token == "" {
 		log.Error("missing ADIM_MODEL, ADIM_PROXY_URL or ADIM_PROXY_TOKEN")
@@ -47,7 +50,7 @@ func Main(ctx context.Context, getenv func(string) string, environ []string, std
 		option.WithRequestTimeout(10*time.Minute),
 	)
 	tools := &Tools{Mounts: DefaultMounts, Env: commandEnv(environ)}
-	log.Info("starting", "engagement", task.Engagement, "worker", task.Worker, "model", task.Model)
+	log.Info("starting", "engagement", task.Engagement, "worker", task.Worker, "model", task.Model, "iteration", task.Iteration)
 	out, err := Run(ctx, &client.Messages, tools, task, Config{Logger: log})
 	code := ExitFinished
 	status := "finished"

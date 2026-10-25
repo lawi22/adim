@@ -5,8 +5,10 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -111,4 +113,26 @@ func TestListenReplacesStaleSocket(t *testing.T) {
 		t.Fatal(err)
 	}
 	_ = ln.Close()
+}
+
+// TestNoPORoutes: invariant 8. The proxy socket serves the ledger and
+// nothing else; promotion and every other PO action exist only on the PO
+// API.
+func TestNoPORoutes(t *testing.T) {
+	h := Handler(fakeLedger{}, nil)
+	for _, rt := range []struct{ method, path string }{
+		{"POST", "/v1/engagements/eng-0001/promote"},
+		{"POST", "/v1/engagements/eng-0001/reject"},
+		{"POST", "/v1/engagements/eng-0001/approve"},
+		{"POST", "/v1/engagements/eng-0001/amendment/approve"},
+		{"GET", "/v1/engagements/eng-0001/review"},
+		{"GET", "/v1/audit"},
+	} {
+		req := httptest.NewRequest(rt.method, rt.path, strings.NewReader("{}"))
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Code != http.StatusNotFound && rec.Code != http.StatusMethodNotAllowed {
+			t.Errorf("%s %s on the proxy socket: status %d, want 404", rt.method, rt.path, rec.Code)
+		}
+	}
 }

@@ -44,6 +44,8 @@ type Task struct {
 	Model      string
 	Brief      string // the PO's brief for the engagement
 	Purpose    string // this worker's purpose, from its manifest
+	Iteration  int    // 1, or more after the PO rejected earlier work
+	Feedback   string // the PO's feedback on the previous iteration
 }
 
 // Config bounds a run.

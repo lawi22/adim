@@ -26,6 +26,10 @@ docs/PLAN.md before starting any task.
 make build | make test | make lint | make integration | make smoke-linux-arm64
 
 `make integration` needs Docker running. It builds the agent and proxy
-images (`make images`) and runs the integration tests in a container that
-holds the Docker socket, a state volume and the proxy socket volume, as
-adimd does; each test starts its own scripted adim-proxy.
+images and pulls the pinned gitleaks image (`make images`), and runs the
+integration tests in a container that holds the Docker socket, a state
+volume and the proxy socket volume, as adimd does; each test starts its
+own scripted adim-proxy.
+
+`make demo ADIM_REPOS=<dir>` runs the scripted M6 demo against the
+compose stack, after `adim init` and `make demo-repo ADIM_REPOS=<dir>`.

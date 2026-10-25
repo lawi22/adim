@@ -27,12 +27,22 @@ type counters struct {
 
 func (s store) engagementDir(id string) string { return filepath.Join(s.dir, "engagements", id) }
 
-func (s store) proposalDir(id string, n int) string {
-	return filepath.Join(s.engagementDir(id), "proposals", strconv.Itoa(n))
+func (s store) manifestPath(id string, n int, worker string) string {
+	return filepath.Join(s.engagementDir(id), proposalManifest(n, worker))
 }
 
-func (s store) manifestPath(id string, n int, worker string) string {
-	return filepath.Join(s.proposalDir(id, n), worker+".yaml")
+// proposalManifest is a proposal's manifest, relative to the engagement.
+func proposalManifest(n int, worker string) string {
+	return filepath.Join("proposals", strconv.Itoa(n), worker+".yaml")
+}
+
+// amendmentManifest is an amendment's manifest, relative to the engagement.
+func amendmentManifest(n int) string {
+	return filepath.Join("amendments", strconv.Itoa(n)+".yaml")
+}
+
+func (s store) reviewPath(id string, iteration int) string {
+	return filepath.Join(s.engagementDir(id), "review", strconv.Itoa(iteration)+".json")
 }
 
 func (s store) load(id string) (*Engagement, error) {

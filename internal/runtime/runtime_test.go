@@ -4,6 +4,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 func validSpec() Spec {
@@ -103,5 +104,62 @@ func TestValidate(t *testing.T) {
 				t.Errorf("Validate() error = %v, want %q", err, tt.wantErr)
 			}
 		})
+	}
+}
+
+func TestCheckSpecValidate(t *testing.T) {
+	good := CheckSpec{
+		Engagement: "eng-0001", Name: "tests", Image: "adim/agent-go:dev", Cmd: []string{"go", "test", "./..."},
+		Mounts: []Mount{{Subpath: "sandboxes/eng-0001/review/1/candidate", Target: "/check/repo", ReadOnly: true}},
+		Limits: DefaultLimits, Timeout: time.Minute, MaxOutput: 1024,
+	}
+	if err := good.Validate(); err != nil {
+		t.Fatalf("valid spec: %v", err)
+	}
+	tests := []struct {
+		name string
+		edit func(*CheckSpec)
+	}{
+		{"writable mount", func(c *CheckSpec) { c.Mounts[0].ReadOnly = false }},
+		{"mount outside /check", func(c *CheckSpec) { c.Mounts[0].Target = "/workspace" }},
+		{"mount prefix trick", func(c *CheckSpec) { c.Mounts[0].Target = "/checker" }},
+		{"mount dotdot", func(c *CheckSpec) { c.Mounts[0].Target = "/check/../etc" }},
+		{"subpath outside sandboxes", func(c *CheckSpec) { c.Mounts[0].Subpath = "audit.jsonl" }},
+		{"subpath dotdot", func(c *CheckSpec) { c.Mounts[0].Subpath = "sandboxes/../audit.jsonl" }},
+		{"bad name", func(c *CheckSpec) { c.Name = "Tests; rm" }},
+		{"no command", func(c *CheckSpec) { c.Cmd = nil }},
+		{"no timeout", func(c *CheckSpec) { c.Timeout = 0 }},
+		{"no limits", func(c *CheckSpec) { c.Limits = Limits{} }},
+	}
+	for _, tt := range tests {
+		c := good
+		c.Mounts = slices.Clone(good.Mounts)
+		tt.edit(&c)
+		if err := c.Validate(); err == nil {
+			t.Errorf("%s: accepted", tt.name)
+		}
+	}
+}
+
+// TestCheckHostConfig: check containers get the worker hardening and no
+// network at all.
+func TestCheckHostConfig(t *testing.T) {
+	c := &CheckSpec{Mounts: []Mount{{Subpath: "sandboxes/eng-0001/review/1/candidate", Target: "/check/repo", ReadOnly: true}}, Limits: DefaultLimits}
+	hc := CheckHostConfig(c, "adim-state", "")
+	if hc.NetworkMode != "none" || !slices.Equal(hc.CapDrop, []string{"ALL"}) || !hc.ReadonlyRootfs || hc.Privileged ||
+		!slices.Contains(hc.SecurityOpt, "no-new-privileges:true") || !slices.Contains(hc.SecurityOpt, "seccomp=builtin") {
+		t.Errorf("host config = %+v", hc)
+	}
+	if len(hc.Binds) != 0 || len(hc.Mounts) != 1 || !hc.Mounts[0].ReadOnly || hc.Mounts[0].Source != "adim-state" {
+		t.Errorf("mounts = %+v, binds %v", hc.Mounts, hc.Binds)
+	}
+}
+
+func TestCapped(t *testing.T) {
+	c := &Capped{Limit: 10}
+	_, _ = c.Write([]byte("0123456789abcdefghij"))
+	_, _ = c.Write([]byte("XYZ"))
+	if got := string(c.Bytes()); got != "01234\n[... 13 bytes omitted ...]\nijXYZ" || c.Dropped != 13 {
+		t.Errorf("capped = %q, dropped %d", got, c.Dropped)
 	}
 }

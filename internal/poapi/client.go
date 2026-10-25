@@ -151,6 +151,55 @@ func (c *Client) Close(ctx context.Context, id string) (*engagement.Engagement, 
 	return &e, c.do(ctx, http.MethodPost, "/v1/engagements/"+enc(id)+"/close", nil, &e)
 }
 
+// Amend submits an amended manifest for one worker.
+func (c *Client) Amend(ctx context.Context, id, manifest, rationale string) (*engagement.Engagement, error) {
+	var e engagement.Engagement
+	return &e, c.do(ctx, http.MethodPost, "/v1/engagements/"+enc(id)+"/amendment",
+		AmendRequest{Manifest: manifest, Rationale: rationale}, &e)
+}
+
+// Amendment returns the broker-rendered pending amendment.
+func (c *Client) Amendment(ctx context.Context, id string) (*engagement.AmendmentView, error) {
+	var v engagement.AmendmentView
+	return &v, c.do(ctx, http.MethodGet, "/v1/engagements/"+enc(id)+"/amendment", nil, &v)
+}
+
+// ApproveAmendment approves the amendment with the given hash.
+func (c *Client) ApproveAmendment(ctx context.Context, id, hash string) (*engagement.Engagement, error) {
+	var e engagement.Engagement
+	return &e, c.do(ctx, http.MethodPost, "/v1/engagements/"+enc(id)+"/amendment/approve", AmendmentDecision{Hash: hash}, &e)
+}
+
+// DenyAmendment denies the pending amendment.
+func (c *Client) DenyAmendment(ctx context.Context, id, reason string) (*engagement.Engagement, error) {
+	var e engagement.Engagement
+	return &e, c.do(ctx, http.MethodPost, "/v1/engagements/"+enc(id)+"/amendment/deny", DenyRequest{Reason: reason}, &e)
+}
+
+// Review returns the broker-rendered review.
+func (c *Client) Review(ctx context.Context, id string) (*engagement.ReviewView, error) {
+	var v engagement.ReviewView
+	return &v, c.do(ctx, http.MethodGet, "/v1/engagements/"+enc(id)+"/review", nil, &v)
+}
+
+// Recheck runs the current iteration's checks again.
+func (c *Client) Recheck(ctx context.Context, id string) (*engagement.Engagement, error) {
+	var e engagement.Engagement
+	return &e, c.do(ctx, http.MethodPost, "/v1/engagements/"+enc(id)+"/review/recheck", nil, &e)
+}
+
+// Promote promotes exactly the review that was shown.
+func (c *Client) Promote(ctx context.Context, id string, req engagement.PromoteRequest) (*engagement.Engagement, error) {
+	var e engagement.Engagement
+	return &e, c.do(ctx, http.MethodPost, "/v1/engagements/"+enc(id)+"/promote", req, &e)
+}
+
+// Reject sends the iteration back with feedback.
+func (c *Client) Reject(ctx context.Context, id, feedback string) (*engagement.Engagement, error) {
+	var e engagement.Engagement
+	return &e, c.do(ctx, http.MethodPost, "/v1/engagements/"+enc(id)+"/reject", RejectRequest{Feedback: feedback}, &e)
+}
+
 // AuditLog copies the raw audit log to w.
 func (c *Client) AuditLog(ctx context.Context, w io.Writer) error {
 	return c.do(ctx, http.MethodGet, "/v1/audit", nil, w)

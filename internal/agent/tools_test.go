@@ -206,3 +206,28 @@ func TestFinish(t *testing.T) {
 		t.Errorf("finish = %+v", res)
 	}
 }
+
+// TestRunCommandInInputs: a worker without a workspace runs commands in
+// its first inputs snapshot, and still cannot write there.
+func TestRunCommandInInputs(t *testing.T) {
+	root := t.TempDir()
+	inputs := filepath.Join(root, "inputs")
+	if err := os.MkdirAll(filepath.Join(inputs, "coder-1", "pkg"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	tools := &Tools{Mounts: []Mount{
+		{Path: "/workspace", Dir: filepath.Join(root, "no-workspace"), Writable: true},
+		{Path: "/inputs", Dir: inputs},
+	}, Env: []string{"PATH=" + os.Getenv("PATH")}}
+	res := run(t, tools, "run_command", map[string]any{"command": "pwd; ls"})
+	if res.IsError || !strings.Contains(res.Text, "/inputs/coder-1\npkg") {
+		t.Errorf("run_command = %+v", res)
+	}
+	if res := run(t, tools, "write_file", map[string]any{"path": "/inputs/coder-1/x", "content": "x"}); res.Denied == nil {
+		t.Errorf("write to inputs: %+v", res)
+	}
+	empty := &Tools{Mounts: []Mount{{Path: "/workspace", Dir: filepath.Join(root, "none"), Writable: true}}}
+	if res := run(t, empty, "run_command", map[string]any{"command": "true"}); res.Denied == nil {
+		t.Errorf("run_command with nothing mounted: %+v", res)
+	}
+}

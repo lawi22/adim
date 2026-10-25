@@ -285,6 +285,7 @@ func (s *Service) RecordCall(ctx context.Context, u CallUsage) (*CallResult, err
 		return nil, err
 	}
 	w.TokensUsed, w.Calls = used, w.Calls+1
+	w.TotalTokens, w.TotalCalls = w.TotalTokens+u.Total(), w.TotalCalls+1
 	if err := s.store.save(e); err != nil {
 		return nil, err
 	}

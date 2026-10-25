@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path"
+	"path/filepath"
 	"slices"
 	"strings"
 	"syscall"
@@ -101,7 +102,7 @@ func (t *Tools) Definitions() []anthropic.ToolUnionParam {
 			schema{"path": pathProp}, "path"),
 		def("write_file", "Create or replace a file in /workspace with the given content. Parent directories are created.",
 			schema{"path": pathProp, "content": prop("string", "The complete new file content.")}, "path", "content"),
-		def("run_command", "Run a shell command in /workspace and return its exit code and output. There is no network.",
+		def("run_command", "Run a shell command in /workspace (or, without a workspace, in your first /inputs directory) and return its exit code and output. There is no network.",
 			schema{
 				"command":         prop("string", "The command, run with sh -c."),
 				"timeout_seconds": prop("integer", fmt.Sprintf("Default %d, at most %d.", int(DefaultTimeout.Seconds()), int(MaxTimeout.Seconds()))),
@@ -188,6 +189,31 @@ func (t *Tools) home() *Mount {
 		}
 	}
 	return nil
+}
+
+// workDir is where run_command runs: the workspace, or, for a worker
+// without one, its first inputs snapshot. Both are inside the sandbox.
+func (t *Tools) workDir() string {
+	if h := t.home(); h != nil {
+		if fi, err := os.Stat(h.Dir); err == nil && fi.IsDir() {
+			return h.Dir
+		}
+	}
+	for _, m := range t.Mounts {
+		if m.Path != "/inputs" {
+			continue
+		}
+		entries, err := os.ReadDir(m.Dir)
+		if err != nil {
+			return ""
+		}
+		for _, e := range entries {
+			if e.IsDir() {
+				return filepath.Join(m.Dir, e.Name())
+			}
+		}
+	}
+	return ""
 }
 
 func (t *Tools) mountList() string {
@@ -318,9 +344,9 @@ func (t *Tools) writeFile(p, content string) Result {
 }
 
 func (t *Tools) runCommand(ctx context.Context, command string, timeout time.Duration) Result {
-	home := t.home()
-	if home == nil {
-		return denied("run_command", command, "no writable workspace is mounted")
+	dir := t.workDir()
+	if dir == "" {
+		return denied("run_command", command, "no workspace or inputs are mounted")
 	}
 	if strings.TrimSpace(command) == "" {
 		return failed("empty command")
@@ -332,7 +358,7 @@ func (t *Tools) runCommand(ctx context.Context, command string, timeout time.Dur
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, "sh", "-c", command) //nolint:gosec // G204: running the model's commands in the sandbox is this tool's job.
-	cmd.Dir = home.Dir
+	cmd.Dir = dir
 	cmd.Env = t.Env
 	// Its own process group, so a timeout kills everything it started.
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}

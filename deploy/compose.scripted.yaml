@@ -1,10 +1,11 @@
 # Scripted mode: the proxy replays examples/scripts instead of calling a
-# model, so no API key is needed.
+# model, so no API key is needed. ADIM_SCRIPTS picks a script set under
+# examples/scripts, e.g. toy-fix for the demo (`make demo`).
 #
 #   docker compose -f deploy/compose.yaml -f deploy/compose.scripted.yaml up -d --build
 services:
   adim-proxy:
-    command: ["-scripted", "/scripts"]
+    command: ["-scripted", "/scripts/${ADIM_SCRIPTS:-.}"]
     secrets: !reset []
     volumes:
       - ../examples/scripts:/scripts:ro

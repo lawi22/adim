@@ -100,7 +100,7 @@ func TestScriptedToyFix(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Run() error = %v, outcome %+v", err, out)
 	}
-	if !strings.Contains(out.Summary, "rounds up") || out.Turns != 8 || out.Denials != 1 {
+	if !strings.Contains(out.Summary, "rounds up") || out.Turns != 9 || out.Denials != 1 {
 		t.Errorf("outcome = %+v", out)
 	}
 
@@ -113,8 +113,8 @@ func TestScriptedToyFix(t *testing.T) {
 		!strings.Contains(b.denials[0].Reason, "read-only") {
 		t.Errorf("denials = %+v", b.denials)
 	}
-	if len(b.calls) != 8 {
-		t.Errorf("recorded %d calls, want 8", len(b.calls))
+	if len(b.calls) != 9 {
+		t.Errorf("recorded %d calls, want 9", len(b.calls))
 	}
 
 	// The baseline is untouched; the workspace has the fix and a test.

@@ -50,13 +50,19 @@ type WorkerState string
 
 // Worker states.
 const (
+	// WorkerPending waits for the workers named in its inputs_from.
+	WorkerPending    WorkerState = "pending"
 	WorkerRunning    WorkerState = "running"
 	WorkerSuspended  WorkerState = "suspended"
 	WorkerExited     WorkerState = "exited"
 	WorkerTerminated WorkerState = "terminated"
 )
 
+// active means the worker has a live container.
 func (s WorkerState) active() bool { return s == WorkerRunning || s == WorkerSuspended }
+
+// live means the worker is not done yet: active, or waiting to start.
+func (s WorkerState) live() bool { return s.active() || s == WorkerPending }
 
 // Engagement is one unit of work, as the broker persists it.
 type Engagement struct {
@@ -70,6 +76,48 @@ type Engagement struct {
 	Workers        map[string]*Worker `json:"workers,omitempty"`
 	CreatedAt      time.Time          `json:"created_at"`
 	ArchiveExpires *time.Time         `json:"archive_expires,omitempty"`
+	// BaselineHash is the baseline's tree hash right after export; the
+	// path policy checks it never changes.
+	BaselineHash string `json:"baseline_sha256"`
+	// Iteration counts rounds of execution and review, from 1. A PO
+	// rejection starts the next one.
+	Iteration  int        `json:"iteration,omitempty"`
+	Feedback   string     `json:"feedback,omitempty"` // the PO's last rejection feedback
+	Amendment  *Amendment `json:"amendment,omitempty"`
+	Amendments int        `json:"amendments"`
+	Review     *Review    `json:"review,omitempty"`
+	Promotion  *Promotion `json:"promotion,omitempty"`
+}
+
+// Amendment is a pending change to one worker's manifest.
+type Amendment struct {
+	Number    int    `json:"number"`
+	Worker    string `json:"worker"`
+	Hash      string `json:"manifest_sha256"`
+	Previous  string `json:"previous_sha256"`
+	Rationale string `json:"rationale,omitempty"`
+}
+
+// Review states.
+const (
+	ReviewChecking = "checking"
+	ReviewDone     = "done"
+	ReviewError    = "error"
+)
+
+// Review is the broker's checks of the current iteration.
+type Review struct {
+	Iteration  int    `json:"iteration"`
+	State      string `json:"state"`
+	ChecksHash string `json:"checks_sha256,omitempty"`
+	Error      string `json:"error,omitempty"`
+}
+
+// Promotion records where promoted work went.
+type Promotion struct {
+	Branch    string `json:"branch"`
+	Commit    string `json:"commit"`
+	AuditHead string `json:"audit_head"`
 }
 
 // Proposal is the current staffing plan: one manifest per worker.
@@ -97,9 +145,18 @@ type Worker struct {
 	// TokenHash is the SHA-256 of the worker's proxy token; the token
 	// itself is only ever in the worker's environment.
 	TokenHash  string `json:"token_sha256"`
-	TokensUsed int64  `json:"tokens_used"`
-	Calls      int64  `json:"calls"`
+	TokensUsed int64  `json:"tokens_used"` // this iteration
+	Calls      int64  `json:"calls"`       // this iteration
 	Denials    int64  `json:"denials"`
+	// TotalTokens and TotalCalls span every iteration.
+	TotalTokens int64 `json:"total_tokens"`
+	TotalCalls  int64 `json:"total_calls"`
+	// Manifest is the stored manifest the worker runs under, relative to
+	// the engagement's directory: the proposal's, or an amendment's.
+	Manifest   string   `json:"manifest"`
+	InputsFrom []string `json:"inputs_from,omitempty"`
+	// Snapshots maps each inputs source to the tree hash of its copy.
+	Snapshots map[string]string `json:"snapshots,omitempty"`
 }
 
 // Errors returned by the service, for callers to map to responses.

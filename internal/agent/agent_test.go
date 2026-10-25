@@ -132,3 +132,14 @@ func TestMainNeedsConfig(t *testing.T) {
 		t.Errorf("exit %d", code)
 	}
 }
+
+func TestTaskPromptFeedback(t *testing.T) {
+	first := taskPrompt(Task{Brief: "b", Purpose: "p", Iteration: 1})
+	if strings.Contains(first, "iteration") {
+		t.Errorf("first iteration prompt mentions iterations:\n%s", first)
+	}
+	again := taskPrompt(Task{Brief: "b", Purpose: "p", Iteration: 2, Feedback: "Remove the key."})
+	if !strings.Contains(again, "This is iteration 2") || !strings.Contains(again, "Remove the key.") {
+		t.Errorf("rejected iteration prompt:\n%s", again)
+	}
+}

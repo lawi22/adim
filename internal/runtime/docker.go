@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	cerrdefs "github.com/containerd/errdefs"
+	"github.com/moby/moby/api/pkg/stdcopy"
 	"github.com/moby/moby/api/types/container"
 	"github.com/moby/moby/api/types/mount"
 	"github.com/moby/moby/api/types/network"
@@ -21,6 +22,8 @@ type Docker struct {
 	c   *client.Client
 	cfg DockerConfig
 }
+
+var _ Runtime = (*Docker)(nil)
 
 // DockerConfig configures the Docker runtime.
 type DockerConfig struct {
@@ -262,4 +265,144 @@ func (d *Docker) Status(ctx context.Context, h Handle) (Status, error) {
 		return Status{Exists: true}, nil
 	}
 	return Status{Exists: true, Running: st.Running, Paused: st.Paused, ExitCode: st.ExitCode}, nil
+}
+
+// Unpause resumes a paused worker.
+func (d *Docker) Unpause(ctx context.Context, h Handle) error {
+	if _, err := d.c.ContainerUnpause(ctx, h.ContainerID, client.ContainerUnpauseOptions{}); err != nil {
+		if cerrdefs.IsNotFound(err) {
+			return ErrNotFound
+		}
+		return fmt.Errorf("unpause %s: %w", h.ContainerID, err)
+	}
+	return nil
+}
+
+// CheckName returns the container name for a check.
+func CheckName(engagement, check string) string {
+	return "adim-" + engagement + "-check-" + check
+}
+
+// CheckHostConfig is the host configuration of a check container: the
+// worker hardening, with no network at all.
+func CheckHostConfig(c *CheckSpec, stateVolume, volumePrefix string) *container.HostConfig {
+	hc := HostConfig(&Spec{Mounts: c.Mounts, Limits: c.Limits}, stateVolume, volumePrefix)
+	hc.NetworkMode = network.NetworkNone
+	return hc
+}
+
+// RunCheck runs a check container to completion, collects its output and
+// removes it.
+func (d *Docker) RunCheck(ctx context.Context, c CheckSpec) (*CheckResult, error) {
+	if err := c.Validate(); err != nil {
+		return nil, err
+	}
+	name := CheckName(c.Engagement, c.Name)
+	uid := strconv.Itoa(CheckUID)
+	workdir := c.WorkDir
+	if workdir == "" {
+		workdir = "/tmp"
+	}
+	res, err := d.c.ContainerCreate(ctx, client.ContainerCreateOptions{
+		Name: name,
+		Config: &container.Config{
+			Image:      c.Image,
+			Entrypoint: c.Cmd[:1],
+			Cmd:        c.Cmd[1:],
+			Env:        []string{"HOME=/tmp"},
+			User:       uid + ":" + uid,
+			WorkingDir: workdir,
+			Labels: map[string]string{
+				LabelManaged: "true", LabelEngagement: c.Engagement, LabelCheck: c.Name, LabelUID: uid,
+			},
+		},
+		HostConfig: CheckHostConfig(&c, d.cfg.StateVolume, d.cfg.VolumePrefix),
+	})
+	if err != nil {
+		return nil, fmt.Errorf("create check %s: %w", name, err)
+	}
+	defer func() {
+		_, _ = d.c.ContainerRemove(context.WithoutCancel(ctx), res.ID, client.ContainerRemoveOptions{Force: true})
+	}()
+	if _, err := d.c.ContainerStart(ctx, res.ID, client.ContainerStartOptions{}); err != nil {
+		return nil, fmt.Errorf("start check %s: %w", name, err)
+	}
+	out := &CheckResult{}
+	wctx, cancel := context.WithTimeout(ctx, c.Timeout)
+	code, err := d.Wait(wctx, Handle{ContainerID: res.ID})
+	cancel()
+	switch {
+	case err != nil && wctx.Err() != nil && ctx.Err() == nil:
+		out.TimedOut, out.ExitCode = true, -1
+		if _, err := d.c.ContainerKill(ctx, res.ID, client.ContainerKillOptions{}); err != nil && !cerrdefs.IsNotFound(err) {
+			return nil, fmt.Errorf("kill check %s: %w", name, err)
+		}
+	case err != nil:
+		return nil, fmt.Errorf("check %s: %w", name, err)
+	default:
+		out.ExitCode = code
+	}
+	logs, err := d.c.ContainerLogs(ctx, res.ID, client.ContainerLogsOptions{ShowStdout: true, ShowStderr: true})
+	if err != nil {
+		return nil, fmt.Errorf("logs of check %s: %w", name, err)
+	}
+	defer func() { _ = logs.Close() }()
+	buf := &Capped{Limit: c.MaxOutput}
+	if _, err := stdcopy.StdCopy(buf, buf, logs); err != nil {
+		return nil, fmt.Errorf("logs of check %s: %w", name, err)
+	}
+	out.Output, out.Truncated = buf.Bytes(), buf.Dropped > 0
+	return out, nil
+}
+
+// Capped keeps the first and last Limit/2 bytes written to it.
+type Capped struct {
+	Limit   int
+	head    []byte
+	tail    []byte
+	Dropped int64
+}
+
+// Write never fails.
+func (c *Capped) Write(p []byte) (int, error) {
+	n := len(p)
+	half := c.Limit / 2
+	if room := half - len(c.head); room > 0 {
+		k := min(room, len(p))
+		c.head = append(c.head, p[:k]...)
+		p = p[k:]
+	}
+	c.tail = append(c.tail, p...)
+	if over := len(c.tail) - (c.Limit - half); over > 0 {
+		c.Dropped += int64(over)
+		c.tail = append(c.tail[:0], c.tail[over:]...)
+	}
+	return n, nil
+}
+
+// Bytes returns what was kept, with a marker where bytes were dropped.
+func (c *Capped) Bytes() []byte {
+	out := append([]byte(nil), c.head...)
+	if c.Dropped > 0 {
+		out = append(out, fmt.Sprintf("\n[... %d bytes omitted ...]\n", c.Dropped)...)
+	}
+	return append(out, c.tail...)
+}
+
+// RemoveChecks force-removes every check container of an engagement.
+func (d *Docker) RemoveChecks(ctx context.Context, engagement string) error {
+	res, err := d.c.ContainerList(ctx, client.ContainerListOptions{
+		All: true,
+		Filters: make(client.Filters).Add("label", LabelManaged+"=true").
+			Add("label", LabelEngagement+"="+engagement).Add("label", LabelCheck),
+	})
+	if err != nil {
+		return fmt.Errorf("list checks of %s: %w", engagement, err)
+	}
+	for _, c := range res.Items {
+		if _, err := d.c.ContainerRemove(ctx, c.ID, client.ContainerRemoveOptions{Force: true}); err != nil && !cerrdefs.IsNotFound(err) {
+			return fmt.Errorf("remove check %s: %w", c.ID, err)
+		}
+	}
+	return nil
 }

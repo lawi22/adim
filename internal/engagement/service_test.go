@@ -92,6 +92,7 @@ func TestLifecycle(t *testing.T) {
 
 	e.fake.Exit(w.Handle.ContainerID, 0)
 	waitFor(t, "in_review", func() bool { return e.stateOf(t, id) == InReview })
+	waitFor(t, "checks", func() bool { en, _ := e.svc.Get(id); return en.Review.State != ReviewChecking })
 
 	en, err = e.svc.Close(ctx, id)
 	if err != nil {
@@ -116,6 +117,10 @@ func TestLifecycle(t *testing.T) {
 		"broker engagement.started",
 		"broker worker.terminated",
 		"broker engagement.in_review",
+		"broker check.result", // path_policy
+		"broker check.result", // diff_size
+		"broker check.result", // secrets
+		"broker check.result", // tests
 		"po engagement.closed",
 	}
 	if got := e.events(t, id); !slices.Equal(got, want) {
@@ -270,6 +275,18 @@ func TestInvariant5(t *testing.T) {
 	})
 }
 
+// testerFrom renames a tester manifest and points its inputs_from at src.
+func testerFrom(m []byte, name, src string) []byte {
+	s := strings.Replace(string(m), "worker: tester-1", "worker: "+name, 1)
+	return []byte(strings.Replace(s, "inputs_from: [coder-1]", "inputs_from: ["+src+"]", 1))
+}
+
+// coderWithInputs is a coder that also reads src's workspace.
+func coderWithInputs(eng, worker, src string) []byte {
+	s := strings.Replace(string(coderManifest(eng, worker)), "read: [baseline]", "read: [baseline, inputs]\ninputs_from: ["+src+"]", 1)
+	return []byte(s)
+}
+
 func TestProposeRejects(t *testing.T) {
 	ctx := context.Background()
 	e := newEnv(t, runtimetest.New(), "")
@@ -296,7 +313,11 @@ purpose: Run the tests
 		{"duplicate worker", [][]byte{coderManifest(id, "coder-1"), coderManifest(id, "coder-1")}, "proposed twice"},
 		{"over the ceiling", [][]byte{[]byte(strings.Replace(string(coderManifest(id, "coder-1")), "ttl_minutes: 90", "ttl_minutes: 999", 1))}, "exceeds profile"},
 		{"not yaml", [][]byte{[]byte("{{")}, "manifest 1"},
-		{"handoff before M6", [][]byte{coderManifest(id, "coder-1"), tester}, "not supported until M6"},
+		{"handoff from nobody", [][]byte{tester}, "coder-1, which is not in this proposal"},
+		{"handoff from a reader", [][]byte{coderManifest(id, "coder-1"), tester, testerFrom(tester, "tester-2", "tester-1")}, "tester-1, which writes no workspace"},
+		{"handoff cycle", [][]byte{
+			coderWithInputs(id, "coder-1", "coder-2"), coderWithInputs(id, "coder-2", "coder-1"),
+		}, "cycle"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

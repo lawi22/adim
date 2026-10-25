@@ -7,10 +7,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"log/slog"
 	"maps"
 	"os"
+	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -18,6 +21,7 @@ import (
 
 	"github.com/lawi22/adim/internal/audit"
 	"github.com/lawi22/adim/internal/canonjson"
+	"github.com/lawi22/adim/internal/checks"
 	"github.com/lawi22/adim/internal/manifest"
 	"github.com/lawi22/adim/internal/runtime"
 	"github.com/lawi22/adim/internal/sandbox"
@@ -54,6 +58,12 @@ type Config struct {
 	// NoChown leaves workspaces owned by the broker's own user, for unit
 	// tests that run without root. The broker never sets it.
 	NoChown bool
+	// SizeLimits bound what a promotion may change.
+	SizeLimits checks.SizeLimits
+	// GitleaksImage is the pinned secret scanner image.
+	GitleaksImage string
+	// CheckLimits bound each check container.
+	CheckLimits runtime.Limits
 }
 
 // Service runs engagements. Its methods are safe for concurrent use; one
@@ -66,6 +76,8 @@ type Service struct {
 	mu sync.Mutex
 	// tokens maps a proxy token's SHA-256 to its worker.
 	tokens map[string]workerRef
+	// checking holds the cancel func of each engagement's running checks.
+	checking map[string]context.CancelFunc
 
 	bg     context.Context
 	stop   context.CancelFunc
@@ -103,14 +115,24 @@ func New(cfg Config) (*Service, error) {
 	if cfg.ProxyCheckInterval <= 0 {
 		cfg.ProxyCheckInterval = 30 * time.Second
 	}
+	if cfg.SizeLimits == (checks.SizeLimits{}) {
+		cfg.SizeLimits = checks.DefaultSizeLimits
+	}
+	if cfg.GitleaksImage == "" {
+		cfg.GitleaksImage = checks.DefaultGitleaksImage
+	}
+	if cfg.CheckLimits == (runtime.Limits{}) {
+		cfg.CheckLimits = cfg.Limits
+	}
 	bg, stop := context.WithCancel(context.Background())
 	s := &Service{
-		cfg:    cfg,
-		store:  store{dir: cfg.StateDir},
-		layout: sandbox.Layout{Root: cfg.StateDir},
-		tokens: map[string]workerRef{},
-		bg:     bg,
-		stop:   stop,
+		cfg:      cfg,
+		store:    store{dir: cfg.StateDir},
+		layout:   sandbox.Layout{Root: cfg.StateDir},
+		tokens:   map[string]workerRef{},
+		checking: map[string]context.CancelFunc{},
+		bg:       bg,
+		stop:     stop,
 	}
 	if err := s.reconcile(); err != nil {
 		stop()
@@ -183,9 +205,13 @@ func (s *Service) Create(ctx context.Context, repo, rev string) (*Engagement, er
 	if err := sandbox.ExportCommit(ctx, repoPath, commit, s.layout.Abs(s.layout.BaselineRel(id))); err != nil {
 		return nil, err
 	}
-	e := &Engagement{ID: id, Repo: repo, Commit: commit, State: Draft, CreatedAt: s.cfg.Now().UTC()}
+	baseline, err := sandbox.Scan(s.layout.Abs(s.layout.BaselineRel(id)))
+	if err != nil {
+		return nil, err
+	}
+	e := &Engagement{ID: id, Repo: repo, Commit: commit, State: Draft, CreatedAt: s.cfg.Now().UTC(), BaselineHash: baseline.Hash()}
 	if err := s.log(ctx, id, audit.ActorPO, "engagement.created", map[string]any{
-		"repo": repo, "commit": commit, "state": string(Draft),
+		"repo": repo, "commit": commit, "state": string(Draft), "baseline_sha256": e.BaselineHash,
 	}); err != nil {
 		return nil, err
 	}
@@ -308,10 +334,10 @@ func (s *Service) checkProposal(id string, manifests [][]byte) ([]proposedManife
 			return nil, fmt.Errorf("%w: worker %s is proposed twice", ErrInvalid, m.Worker)
 		}
 		seen[m.Worker] = true
-		if len(m.InputsFrom) > 0 {
-			return nil, fmt.Errorf("%w: worker %s: inputs_from handoff is not supported until M6", ErrInvalid, m.Worker)
-		}
 		out = append(out, proposedManifest{Resolved: r, raw: b})
+	}
+	if err := checkHandoff(out); err != nil {
+		return nil, err
 	}
 	return out, nil
 }
@@ -454,6 +480,7 @@ func (s *Service) Deny(ctx context.Context, id, reason string) (*Engagement, err
 // Provision starts every worker of an approved engagement. Each manifest
 // is re-read from disk, re-validated against the catalog and re-hashed,
 // and must match a manifest.approved entry in the verified audit log.
+// Workers that take inputs from others wait, pending, until those finish.
 func (s *Service) Provision(ctx context.Context, id string) (*Engagement, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -474,7 +501,7 @@ func (s *Service) Provision(ctx context.Context, id string) (*Engagement, error)
 		if err != nil {
 			return nil, fmt.Errorf("refusing to provision: %w", err)
 		}
-		if approved[w] != r.Hash {
+		if !approved[w][r.Hash] {
 			return nil, fmt.Errorf("refusing to provision %s/%s: no approval in the audit log for manifest %s", id, w, r.Hash)
 		}
 		resolved[w] = r
@@ -483,8 +510,28 @@ func (s *Service) Provision(ctx context.Context, id string) (*Engagement, error)
 	if e.Workers == nil {
 		e.Workers = map[string]*Worker{}
 	}
+	e.Iteration = 1
 	for _, w := range e.Proposal.Workers {
-		if err := s.provisionWorker(ctx, e, resolved[w]); err != nil {
+		r := resolved[w]
+		m := r.Manifest
+		uid, err := s.allocateUID()
+		if err != nil {
+			s.rollback(ctx, e)
+			_ = s.store.save(e)
+			return nil, err
+		}
+		e.Workers[w] = &Worker{
+			Name: w, Role: m.Role, UID: uid, ManifestHash: r.Hash, Manifest: proposalManifest(e.Proposal.Number, w),
+			State: WorkerPending, Model: m.Model, TokenBudget: int64(m.TokenBudget), InputsFrom: m.InputsFrom,
+		}
+		// Saved before the next UID is allocated, which reads the store.
+		if err := s.store.save(e); err != nil {
+			return nil, err
+		}
+		if len(m.InputsFrom) > 0 {
+			continue
+		}
+		if err := s.startWorker(ctx, e, e.Workers[w], r); err != nil {
 			s.rollback(ctx, e)
 			_ = s.store.save(e)
 			return nil, err
@@ -494,7 +541,7 @@ func (s *Service) Provision(ctx context.Context, id string) (*Engagement, error)
 		}
 	}
 	if err := s.log(ctx, id, audit.ActorBroker, "engagement.started", map[string]any{
-		"workers": e.Proposal.Workers, "state": string(Running),
+		"workers": e.Proposal.Workers, "state": string(Running), "iteration": e.Iteration,
 	}); err != nil {
 		return nil, err
 	}
@@ -503,72 +550,136 @@ func (s *Service) Provision(ctx context.Context, id string) (*Engagement, error)
 		return nil, err
 	}
 	for _, w := range e.Proposal.Workers {
-		s.watch(id, w, e.Workers[w].Handle)
+		if e.Workers[w].State.active() {
+			s.watch(id, w, e.Workers[w].Handle)
+		}
 	}
 	return e, nil
 }
 
 // approvedManifests scans the verified audit log for the PO's approval of
-// proposal hash on engagement id, and returns its worker to manifest-hash
-// map. A broken chain refuses everything.
-func (s *Service) approvedManifests(id, hash string) (map[string]string, error) {
-	var found map[string]string
+// proposal hash on engagement id, and every amendment approved since. It
+// returns, per worker, the manifest hashes the PO approved. A broken
+// chain refuses everything.
+func (s *Service) approvedManifests(id, hash string) (map[string]map[string]bool, error) {
+	found := false
+	approved := map[string]map[string]bool{}
+	add := func(worker, h string) {
+		if approved[worker] == nil {
+			approved[worker] = map[string]bool{}
+		}
+		approved[worker][h] = true
+	}
 	_, err := audit.ReadFile(s.cfg.AuditPath, func(en audit.Entry) error {
-		if en.Event != "manifest.approved" || en.Engagement != id || en.Actor != audit.ActorPO {
+		if en.Engagement != id || en.Actor != audit.ActorPO {
 			return nil
 		}
-		var d struct {
-			Hash      string            `json:"manifests_sha256"`
-			Manifests map[string]string `json:"manifests"`
-		}
-		if json.Unmarshal(en.Data, &d) == nil && d.Hash == hash {
-			found = d.Manifests
+		switch en.Event {
+		case "manifest.approved":
+			var d struct {
+				Hash      string            `json:"manifests_sha256"`
+				Manifests map[string]string `json:"manifests"`
+			}
+			if json.Unmarshal(en.Data, &d) == nil && d.Hash == hash {
+				found = true
+				for w, h := range d.Manifests {
+					add(w, h)
+				}
+			}
+		case "amendment.approved":
+			var d struct {
+				Worker string `json:"worker"`
+				Hash   string `json:"manifest_sha256"`
+			}
+			if json.Unmarshal(en.Data, &d) == nil && d.Worker != "" && d.Hash != "" {
+				add(d.Worker, d.Hash)
+			}
 		}
 		return nil
 	})
 	if err != nil {
 		return nil, fmt.Errorf("refusing to provision: %w", err)
 	}
-	if found == nil {
+	if !found {
 		return nil, fmt.Errorf("refusing to provision %s: no PO approval of proposal %s in the audit log", id, hash)
 	}
-	return found, nil
+	return approved, nil
 }
 
-func (s *Service) provisionWorker(ctx context.Context, e *Engagement, r *manifest.Resolved) error {
-	m := r.Manifest
-	uid, err := s.allocateUID()
+// workerManifest re-reads, re-validates and re-hashes the manifest a
+// worker runs under, and checks that the PO approved exactly it.
+func (s *Service) workerManifest(e *Engagement, w *Worker) (*manifest.Resolved, error) {
+	approved, err := s.approvedManifests(e.ID, e.Proposal.Hash)
 	if err != nil {
-		return err
+		return nil, err
 	}
+	b, err := os.ReadFile(filepath.Join(s.store.engagementDir(e.ID), w.Manifest))
+	if err != nil {
+		return nil, fmt.Errorf("read manifest %s/%s: %w", e.ID, w.Name, err)
+	}
+	m, err := manifest.Parse(b)
+	if err != nil {
+		return nil, fmt.Errorf("stored manifest %s/%s: %w", e.ID, w.Name, err)
+	}
+	r, err := s.cfg.Catalog.Validate(m)
+	if err != nil {
+		return nil, fmt.Errorf("stored manifest %s/%s: %w", e.ID, w.Name, err)
+	}
+	if m.Engagement != e.ID || m.Worker != w.Name || r.Hash != w.ManifestHash {
+		return nil, fmt.Errorf("stored manifest %s/%s does not match the one approved", e.ID, w.Name)
+	}
+	if !approved[w.Name][r.Hash] {
+		return nil, fmt.Errorf("refusing to provision %s/%s: no approval in the audit log for manifest %s", e.ID, w.Name, r.Hash)
+	}
+	return r, nil
+}
+
+// startWorker provisions a worker's container for the current iteration,
+// under the UID it was given. Its workspace is created from the baseline
+// the first time and kept afterwards. Called with s.mu held.
+func (s *Service) startWorker(ctx context.Context, e *Engagement, w *Worker, r *manifest.Resolved) error {
+	m := r.Manifest
 	token, tokenHash, err := newToken()
 	if err != nil {
 		return err
 	}
+	env := map[string]string{
+		"ADIM_ENGAGEMENT": e.ID, "ADIM_WORKER": m.Worker, "ADIM_ROLE": m.Role, "ADIM_MODEL": m.Model,
+		"ADIM_PROXY_URL": s.cfg.ProxyURL, "ADIM_PROXY_TOKEN": token,
+		"ADIM_BRIEF": e.Brief, "ADIM_PURPOSE": m.Purpose, "ADIM_ITERATION": strconv.Itoa(e.Iteration),
+	}
+	if e.Feedback != "" {
+		env["ADIM_FEEDBACK"] = e.Feedback
+	}
 	spec := runtime.Spec{
 		Engagement: e.ID,
 		Worker:     m.Worker,
-		UID:        uid,
+		UID:        w.UID,
 		Image:      r.Image,
-		Env: map[string]string{
-			"ADIM_ENGAGEMENT": e.ID, "ADIM_WORKER": m.Worker, "ADIM_ROLE": m.Role, "ADIM_MODEL": m.Model,
-			"ADIM_PROXY_URL": s.cfg.ProxyURL, "ADIM_PROXY_TOKEN": token,
-			"ADIM_BRIEF": e.Brief, "ADIM_PURPOSE": m.Purpose,
-		},
-		Limits: s.cfg.Limits,
+		Env:        env,
+		Limits:     s.cfg.Limits,
 	}
 	if slices.Contains(m.Read, manifest.MountBaseline) {
 		spec.Mounts = append(spec.Mounts, runtime.Mount{
 			Subpath: s.layout.BaselineRel(e.ID), Target: runtime.TargetBaseline, ReadOnly: true,
 		})
 	}
+	if slices.Contains(m.Read, manifest.MountInputs) {
+		spec.Mounts = append(spec.Mounts, runtime.Mount{
+			Subpath: s.layout.InputsRel(e.ID, m.Worker), Target: runtime.TargetInputs, ReadOnly: true,
+		})
+	}
 	if slices.Contains(m.Write, manifest.MountWorkspace) {
 		rel := s.layout.WorkspaceRel(e.ID, m.Worker)
-		owner := uid
-		if s.cfg.NoChown {
-			owner = -1
-		}
-		if err := sandbox.CopyTree(s.layout.Abs(s.layout.BaselineRel(e.ID)), s.layout.Abs(rel), owner, owner); err != nil {
+		if _, err := os.Lstat(s.layout.Abs(rel)); errors.Is(err, fs.ErrNotExist) {
+			owner := w.UID
+			if s.cfg.NoChown {
+				owner = -1
+			}
+			if err := sandbox.CopyTree(s.layout.Abs(s.layout.BaselineRel(e.ID)), s.layout.Abs(rel), owner, owner); err != nil {
+				return fmt.Errorf("prepare workspace for %s: %w", m.Worker, err)
+			}
+		} else if err != nil {
 			return fmt.Errorf("prepare workspace for %s: %w", m.Worker, err)
 		}
 		spec.Mounts = append(spec.Mounts, runtime.Mount{Subpath: rel, Target: runtime.TargetWorkspace})
@@ -579,27 +690,32 @@ func (s *Service) provisionWorker(ctx context.Context, e *Engagement, r *manifes
 	}
 	// The time limit starts once the container does.
 	deadline := s.cfg.Now().UTC().Add(time.Duration(m.TTLMinutes) * time.Minute).Truncate(time.Second)
-	e.Workers[m.Worker] = &Worker{
-		Name: m.Worker, Role: m.Role, UID: uid, ManifestHash: r.Hash, Handle: h, State: WorkerRunning,
-		Model: m.Model, TokenBudget: int64(m.TokenBudget), Deadline: deadline, TokenHash: tokenHash,
+	if w.TokenHash != "" {
+		delete(s.tokens, w.TokenHash)
 	}
+	w.Handle, w.State, w.ExitCode = h, WorkerRunning, nil
+	w.Model, w.TokenBudget, w.Deadline, w.TokenHash = m.Model, int64(m.TokenBudget), deadline, tokenHash
+	w.TokensUsed, w.Calls, w.Denials = 0, 0, 0
 	s.tokens[tokenHash] = workerRef{engagement: e.ID, worker: m.Worker}
 	return s.log(ctx, e.ID, audit.ActorBroker, "worker.provisioned", map[string]any{
-		"worker": m.Worker, "role": m.Role, "uid": uid, "image": r.Image,
+		"worker": m.Worker, "role": m.Role, "uid": w.UID, "image": r.Image,
 		"manifest_sha256": r.Hash, "container_id": h.ContainerID, "network": h.Network,
 		"model": m.Model, "token_budget": m.TokenBudget, "deadline": deadline.Format(time.RFC3339),
+		"iteration": e.Iteration,
 	})
 }
 
 // rollback removes workers provisioned by a failed Provision.
 func (s *Service) rollback(ctx context.Context, e *Engagement) {
 	for _, w := range e.Workers {
-		if !w.State.active() {
+		if !w.State.live() {
 			continue
 		}
-		if err := s.cfg.Runtime.Remove(context.WithoutCancel(ctx), w.Handle); err != nil {
-			s.cfg.Logger.Error("rollback: remove worker", "engagement", e.ID, "worker", w.Name, "err", err)
-			continue
+		if w.State.active() {
+			if err := s.cfg.Runtime.Remove(context.WithoutCancel(ctx), w.Handle); err != nil {
+				s.cfg.Logger.Error("rollback: remove worker", "engagement", e.ID, "worker", w.Name, "err", err)
+				continue
+			}
 		}
 		w.State = WorkerTerminated
 		if err := s.log(context.WithoutCancel(ctx), e.ID, audit.ActorBroker, "worker.terminated", map[string]any{
@@ -610,8 +726,10 @@ func (s *Service) rollback(ctx context.Context, e *Engagement) {
 	}
 }
 
-// allocateUID returns the next UID in the reserved range not used by an
-// active worker. Called with s.mu held.
+// allocateUID returns the next UID in the reserved range not held by any
+// worker of an open engagement: a worker keeps its UID across iterations,
+// so a UID is never shared while its workspace exists. Called with s.mu
+// held.
 func (s *Service) allocateUID() (int, error) {
 	c, err := s.store.loadCounters()
 	if err != nil {
@@ -623,10 +741,11 @@ func (s *Service) allocateUID() (int, error) {
 	}
 	inUse := map[int]bool{}
 	for _, e := range engagements {
+		if e.State == Closed {
+			continue
+		}
 		for _, w := range e.Workers {
-			if w.State.active() {
-				inUse[w.UID] = true
-			}
+			inUse[w.UID] = true
 		}
 	}
 	size := s.cfg.UIDMax - s.cfg.UIDMin + 1
@@ -659,14 +778,14 @@ func (s *Service) watch(id, worker string, h runtime.Handle) {
 			s.cfg.Logger.Error("wait for worker", "engagement", id, "worker", worker, "err", err)
 			return
 		}
-		if err := s.workerExited(id, worker, code); err != nil {
+		if err := s.workerExited(id, worker, h, code); err != nil {
 			s.cfg.Logger.Error("worker exited", "engagement", id, "worker", worker, "err", err)
 		}
 	})
 }
 
 // workerExited records that a worker's container stopped on its own.
-func (s *Service) workerExited(id, worker string, code int) error {
+func (s *Service) workerExited(id, worker string, h runtime.Handle, code int) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.closed {
@@ -677,8 +796,8 @@ func (s *Service) workerExited(id, worker string, code int) error {
 		return err
 	}
 	w := e.Workers[worker]
-	if w == nil || !w.State.active() {
-		return nil // terminated or closed by the broker; already logged
+	if w == nil || !w.State.active() || w.Handle.ContainerID != h.ContainerID {
+		return nil // terminated, closed or re-provisioned by the broker; already logged
 	}
 	if err := s.log(s.bg, id, audit.ActorBroker, "worker.terminated", map[string]any{
 		"worker": worker, "reason": "exited", "exit_code": code,
@@ -689,25 +808,45 @@ func (s *Service) workerExited(id, worker string, code int) error {
 	if err := s.store.save(e); err != nil {
 		return err
 	}
-	return s.maybeReview(s.bg, e)
+	return s.advance(s.bg, e)
+}
+
+// advance starts pending workers whose inputs are ready, then moves the
+// engagement to review once no worker is left. Called with s.mu held.
+func (s *Service) advance(ctx context.Context, e *Engagement) error {
+	if e.State != Running {
+		return nil
+	}
+	if err := s.startReady(ctx, e); err != nil {
+		return err
+	}
+	return s.maybeReview(ctx, e)
 }
 
 // maybeReview moves a running engagement to review once no worker is
-// left running or suspended. Called with s.mu held.
+// left running, suspended or pending, and starts the checks. Called with
+// s.mu held.
 func (s *Service) maybeReview(ctx context.Context, e *Engagement) error {
 	if e.State != Running {
 		return nil
 	}
 	for _, w := range e.Workers {
-		if w.State.active() {
+		if w.State.live() {
 			return nil
 		}
 	}
-	if err := s.log(ctx, e.ID, audit.ActorBroker, "engagement.in_review", map[string]any{"state": string(InReview)}); err != nil {
+	if err := s.log(ctx, e.ID, audit.ActorBroker, "engagement.in_review", map[string]any{
+		"state": string(InReview), "iteration": e.Iteration,
+	}); err != nil {
 		return err
 	}
 	e.State = InReview
-	return s.store.save(e)
+	e.Review = &Review{Iteration: e.Iteration, State: ReviewChecking}
+	if err := s.store.save(e); err != nil {
+		return err
+	}
+	s.startChecks(e.ID, e.Iteration)
+	return nil
 }
 
 func (s *Service) runningWorker(id, worker string) (*Engagement, *Worker, error) {
@@ -719,7 +858,7 @@ func (s *Service) runningWorker(id, worker string) (*Engagement, *Worker, error)
 	if w == nil {
 		return nil, nil, fmt.Errorf("worker %s/%s: %w", id, worker, ErrNotFound)
 	}
-	if !w.State.active() {
+	if !w.State.live() {
 		return nil, nil, fmt.Errorf("%w: worker %s/%s is %s", ErrState, id, worker, w.State)
 	}
 	return e, w, nil
@@ -733,8 +872,8 @@ func (s *Service) Suspend(ctx context.Context, id, worker, actor string) (*Engag
 	if err != nil {
 		return nil, err
 	}
-	if w.State == WorkerSuspended {
-		return nil, fmt.Errorf("%w: worker %s/%s is already suspended", ErrState, id, worker)
+	if w.State != WorkerRunning {
+		return nil, fmt.Errorf("%w: worker %s/%s is %s, not running", ErrState, id, worker, w.State)
 	}
 	return e, s.suspend(ctx, e, w, actor, "requested")
 }
@@ -754,8 +893,8 @@ func (s *Service) suspend(ctx context.Context, e *Engagement, w *Worker, actor, 
 	return s.store.save(e)
 }
 
-// Terminate stops and removes a worker's container. Its workspace stays
-// until the engagement closes.
+// Terminate stops and removes a worker's container, or cancels a pending
+// worker. Its workspace stays until the engagement closes.
 func (s *Service) Terminate(ctx context.Context, id, worker, actor string) (*Engagement, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -763,8 +902,10 @@ func (s *Service) Terminate(ctx context.Context, id, worker, actor string) (*Eng
 	if err != nil {
 		return nil, err
 	}
-	if err := s.cfg.Runtime.Remove(ctx, w.Handle); err != nil {
-		return nil, fmt.Errorf("terminate %s/%s: %w", id, worker, err)
+	if w.State.active() {
+		if err := s.cfg.Runtime.Remove(ctx, w.Handle); err != nil {
+			return nil, fmt.Errorf("terminate %s/%s: %w", id, worker, err)
+		}
 	}
 	if err := s.log(ctx, id, actor, "worker.terminated", map[string]any{"worker": worker, "reason": "terminated"}); err != nil {
 		return nil, err
@@ -773,7 +914,7 @@ func (s *Service) Terminate(ctx context.Context, id, worker, actor string) (*Eng
 	if err := s.store.save(e); err != nil {
 		return nil, err
 	}
-	return e, s.maybeReview(ctx, e)
+	return e, s.advance(ctx, e)
 }
 
 // Close tears an engagement down from any state: every container and
@@ -788,33 +929,53 @@ func (s *Service) Close(ctx context.Context, id string) (*Engagement, error) {
 	if !CanTransition(e.State, Closed) {
 		return nil, fmt.Errorf("%w: %s is already closed", ErrState, id)
 	}
+	return e, s.teardown(ctx, e, audit.ActorPO, "")
+}
+
+// teardown removes every container of an engagement, archives its
+// sandboxes and closes it. Called with s.mu held.
+func (s *Service) teardown(ctx context.Context, e *Engagement, actor, reason string) error {
+	if cancel := s.checking[e.ID]; cancel != nil {
+		cancel()
+		delete(s.checking, e.ID)
+	}
+	// Checks interrupted by the close leave no container behind.
+	if err := s.cfg.Runtime.RemoveChecks(ctx, e.ID); err != nil {
+		return fmt.Errorf("close %s: %w", e.ID, err)
+	}
 	for _, name := range slices.Sorted(maps.Keys(e.Workers)) {
 		w := e.Workers[name]
-		if err := s.cfg.Runtime.Remove(ctx, w.Handle); err != nil {
-			return nil, fmt.Errorf("close %s: remove %s: %w", id, name, err)
+		if w.Handle.ContainerID != "" || w.Handle.Network != "" {
+			if err := s.cfg.Runtime.Remove(ctx, w.Handle); err != nil {
+				return fmt.Errorf("close %s: remove %s: %w", e.ID, name, err)
+			}
 		}
-		if !w.State.active() {
+		if !w.State.live() {
 			continue
 		}
-		if err := s.log(ctx, id, audit.ActorBroker, "worker.terminated", map[string]any{
+		if err := s.log(ctx, e.ID, audit.ActorBroker, "worker.terminated", map[string]any{
 			"worker": name, "reason": "engagement closed",
 		}); err != nil {
-			return nil, err
+			return err
 		}
 		w.State = WorkerTerminated
 	}
-	expires, err := s.layout.Archive(id, s.cfg.Now(), s.cfg.Retention)
+	expires, err := s.layout.Archive(e.ID, s.cfg.Now(), s.cfg.Retention)
 	if err != nil {
-		return nil, err
+		return err
 	}
-	if err := s.log(ctx, id, audit.ActorPO, "engagement.closed", map[string]any{
+	data := map[string]any{
 		"state": string(Closed), "previous_state": string(e.State),
 		"archive_expires": expires.Format(time.RFC3339),
-	}); err != nil {
-		return nil, err
+	}
+	if reason != "" {
+		data["reason"] = reason
+	}
+	if err := s.log(ctx, e.ID, actor, "engagement.closed", data); err != nil {
+		return err
 	}
 	e.State, e.ArchiveExpires = Closed, &expires
-	return e, s.store.save(e)
+	return s.store.save(e)
 }
 
 // PurgeArchives deletes archived sandboxes past their retention.
@@ -837,6 +998,11 @@ func (s *Service) reconcile() error {
 				s.tokens[w.TokenHash] = workerRef{engagement: e.ID, worker: name}
 			}
 		}
+		if e.State == InReview && e.Review != nil && e.Review.State == ReviewChecking {
+			// The broker stopped mid-check: run them again.
+			s.startChecks(e.ID, e.Iteration)
+			continue
+		}
 		if e.State != Running {
 			continue
 		}
@@ -855,9 +1021,17 @@ func (s *Service) reconcile() error {
 				}
 				continue
 			}
-			if err := s.workerExited(e.ID, name, st.ExitCode); err != nil {
+			if err := s.workerExited(e.ID, name, w.Handle, st.ExitCode); err != nil {
 				return err
 			}
+		}
+		// Pending workers whose sources finished while no broker ran.
+		e, err := s.store.load(e.ID)
+		if err != nil {
+			return err
+		}
+		if err := s.advance(s.bg, e); err != nil {
+			return fmt.Errorf("reconcile %s: %w", e.ID, err)
 		}
 	}
 	return nil

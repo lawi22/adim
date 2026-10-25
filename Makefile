@@ -4,7 +4,10 @@ VERSION  ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev
 COMMIT   ?= $(shell git rev-parse --short HEAD 2>/dev/null || echo unknown)
 LDFLAGS  := -s -w -X $(PKG).Version=$(VERSION) -X $(PKG).Commit=$(COMMIT)
 
-.PHONY: build build-linux-arm64 smoke-linux-arm64 test lint images integration demo-repo clean
+.PHONY: build build-linux-arm64 smoke-linux-arm64 test lint images integration demo-repo demo clean
+
+# The pinned secret scanner; keep in step with checks.DefaultGitleaksImage.
+GITLEAKS_IMAGE := ghcr.io/gitleaks/gitleaks:v8.30.1
 
 build:
 	@mkdir -p bin
@@ -31,12 +34,13 @@ lint:
 	go vet ./...
 	golangci-lint run
 
-# Images agents run in, and the proxy.
+# Images agents run in, the proxy, and the secret scanner checks use.
 images:
 	docker build -q -t adim/agent-go:dev -f images/agent.Dockerfile . >/dev/null
 	docker build -q -t adim/proxy:dev -f images/proxy.Dockerfile . >/dev/null
 	docker build -q -t adim/itest:dev -f images/itest.Dockerfile . >/dev/null
 	docker image inspect alpine:3.22 >/dev/null 2>&1 || docker pull -q alpine:3.22 >/dev/null
+	docker image inspect $(GITLEAKS_IMAGE) >/dev/null 2>&1 || docker pull -q $(GITLEAKS_IMAGE) >/dev/null
 
 # Integration tests run in a container in the broker's place: with the
 # Docker socket, a state volume and the proxy socket volume, as adimd runs
@@ -73,6 +77,14 @@ demo-repo:
 	git -C "$(ADIM_REPOS)/toy-repo" add .
 	git -C "$(ADIM_REPOS)/toy-repo" -c user.name=adim -c user.email=adim@example.com commit -q -m "toy repo with a seeded bug"
 	@echo "$(ADIM_REPOS)/toy-repo is ready"
+
+# The M6 demo with the scripted model, you as the PM: run `adim init` and
+# `make demo-repo ADIM_REPOS=...` first. It starts the stack in scripted
+# mode and drives it with bin/adim.
+demo: build images
+	@test -n "$(ADIM_REPOS)" || { echo "set ADIM_REPOS"; exit 1; }
+	ADIM_SCRIPTS=toy-fix docker compose -f deploy/compose.yaml -f deploy/compose.scripted.yaml up -d --build
+	ADIM=bin/adim ADIM_REPOS="$(ADIM_REPOS)" sh examples/demo.sh
 
 clean:
 	rm -rf bin

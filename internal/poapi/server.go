@@ -50,6 +50,22 @@ type DenyRequest struct {
 	Reason string `json:"reason"`
 }
 
+// AmendRequest submits one amended manifest, as YAML text.
+type AmendRequest struct {
+	Manifest  string `json:"manifest"`
+	Rationale string `json:"rationale"`
+}
+
+// AmendmentDecision approves the amendment with the given hash.
+type AmendmentDecision struct {
+	Hash string `json:"manifest_sha256"`
+}
+
+// RejectRequest sends an iteration back with feedback.
+type RejectRequest struct {
+	Feedback string `json:"feedback"`
+}
+
 // ErrorResponse is the body of every error.
 type ErrorResponse struct {
 	Error string `json:"error"`
@@ -96,6 +112,15 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /v1/engagements/{id}/workers/{worker}/suspend", s.suspend)
 	mux.HandleFunc("POST /v1/engagements/{id}/workers/{worker}/terminate", s.terminate)
 	mux.HandleFunc("POST /v1/engagements/{id}/close", s.close)
+	mux.HandleFunc("POST /v1/engagements/{id}/amendment", s.amend)
+	mux.HandleFunc("GET /v1/engagements/{id}/amendment", s.amendment)
+	mux.HandleFunc("POST /v1/engagements/{id}/amendment/approve", s.approveAmendment)
+	mux.HandleFunc("POST /v1/engagements/{id}/amendment/deny", s.denyAmendment)
+	mux.HandleFunc("GET /v1/engagements/{id}/review", s.review)
+	mux.HandleFunc("POST /v1/engagements/{id}/review/recheck", s.recheck)
+	// Invariant 8: promotion exists only here, behind the PO token.
+	mux.HandleFunc("POST /v1/engagements/{id}/promote", s.promote)
+	mux.HandleFunc("POST /v1/engagements/{id}/reject", s.reject)
 	mux.HandleFunc("GET /v1/audit", s.auditLog)
 	return s.authenticate(mux)
 }
@@ -186,6 +211,56 @@ func (s *Server) terminate(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) close(w http.ResponseWriter, r *http.Request) {
 	s.reply(w, r, func() (any, error) { return s.svc.Close(detached(r), r.PathValue("id")) })
+}
+
+func (s *Server) amend(w http.ResponseWriter, r *http.Request) {
+	var req AmendRequest
+	if s.decode(w, r, &req) {
+		// Until M7 the PO plays the PM, so amendments arrive on the PO API.
+		s.reply(w, r, func() (any, error) {
+			return s.svc.Amend(detached(r), r.PathValue("id"), audit.ActorPO, []byte(req.Manifest), req.Rationale)
+		})
+	}
+}
+
+func (s *Server) amendment(w http.ResponseWriter, r *http.Request) {
+	s.reply(w, r, func() (any, error) { return s.svc.Amendment(r.PathValue("id")) })
+}
+
+func (s *Server) approveAmendment(w http.ResponseWriter, r *http.Request) {
+	var req AmendmentDecision
+	if s.decode(w, r, &req) {
+		s.reply(w, r, func() (any, error) { return s.svc.ApproveAmendment(detached(r), r.PathValue("id"), req.Hash) })
+	}
+}
+
+func (s *Server) denyAmendment(w http.ResponseWriter, r *http.Request) {
+	var req DenyRequest
+	if s.decode(w, r, &req) {
+		s.reply(w, r, func() (any, error) { return s.svc.DenyAmendment(detached(r), r.PathValue("id"), req.Reason) })
+	}
+}
+
+func (s *Server) review(w http.ResponseWriter, r *http.Request) {
+	s.reply(w, r, func() (any, error) { return s.svc.Review(r.PathValue("id")) })
+}
+
+func (s *Server) recheck(w http.ResponseWriter, r *http.Request) {
+	s.reply(w, r, func() (any, error) { return s.svc.Recheck(detached(r), r.PathValue("id")) })
+}
+
+func (s *Server) promote(w http.ResponseWriter, r *http.Request) {
+	var req engagement.PromoteRequest
+	if s.decode(w, r, &req) {
+		s.reply(w, r, func() (any, error) { return s.svc.Promote(detached(r), r.PathValue("id"), req) })
+	}
+}
+
+func (s *Server) reject(w http.ResponseWriter, r *http.Request) {
+	var req RejectRequest
+	if s.decode(w, r, &req) {
+		s.reply(w, r, func() (any, error) { return s.svc.Reject(detached(r), r.PathValue("id"), req.Feedback) })
+	}
 }
 
 // auditLog streams the raw log; the CLI verifies it locally.

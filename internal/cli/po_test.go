@@ -8,20 +8,25 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/lawi22/adim/catalog"
 	"github.com/lawi22/adim/internal/audit"
 	"github.com/lawi22/adim/internal/engagement"
 	"github.com/lawi22/adim/internal/manifest"
 	"github.com/lawi22/adim/internal/poapi"
+	"github.com/lawi22/adim/internal/runtime"
 	"github.com/lawi22/adim/internal/runtime/runtimetest"
 	"github.com/lawi22/adim/internal/sandbox"
 )
 
 type harness struct {
-	t    *testing.T
-	env  map[string]string
-	fake *runtimetest.Fake
+	t     *testing.T
+	env   map[string]string
+	fake  *runtimetest.Fake
+	svc   *engagement.Service
+	state string
+	repos string
 }
 
 // newHarness starts an in-process adimd with a fake runtime and runs
@@ -56,6 +61,13 @@ func newHarness(t *testing.T) *harness {
 		t.Fatal(err)
 	}
 	fake := runtimetest.New()
+	// A clean secret scan and passing tests.
+	fake.CheckFunc = func(c runtime.CheckSpec) (*runtime.CheckResult, error) {
+		if c.Name == "secrets" {
+			return &runtime.CheckResult{Output: []byte("[]")}, nil
+		}
+		return &runtime.CheckResult{Output: []byte("ok\n")}, nil
+	}
 	svc, err := engagement.New(engagement.Config{
 		StateDir: state, Repos: sandbox.Repos{Root: repos}, Catalog: cat, Runtime: fake,
 		Audit: alog, AuditPath: logPath, UIDMin: 70000, UIDMax: 70099, NoChown: os.Geteuid() != 0,
@@ -63,7 +75,7 @@ func newHarness(t *testing.T) *harness {
 	if err != nil {
 		t.Fatal(err)
 	}
-	h := &harness{t: t, env: map[string]string{"ADIM_HOME": t.TempDir()}, fake: fake}
+	h := &harness{t: t, env: map[string]string{"ADIM_HOME": t.TempDir()}, fake: fake, svc: svc, state: state, repos: repos}
 	if code, out, errOut := h.run("", "init"); code != 0 {
 		t.Fatalf("init: %d %s %s", code, out, errOut)
 	}
@@ -162,9 +174,11 @@ func TestPOFlow(t *testing.T) {
 
 	contains(h.must("", "suspend", "eng-0001", "coder-1"), "eng-0001/coder-1 is suspended")
 	contains(h.must("", "terminate", "eng-0001", "coder-1"), "eng-0001/coder-1 is terminated; eng-0001 is in_review")
+	h.reviewed("eng-0001")
 	contains(h.must("", "close", "eng-0001"), "eng-0001 closed; sandboxes archived read-only until ")
 
-	contains(h.must("", "audit", "verify"), "audit log OK: 10 entries")
+	// Ten lifecycle entries and the four check results.
+	contains(h.must("", "audit", "verify"), "audit log OK: 14 entries")
 	auditOut := h.must("", "audit", "show", "-worker", "coder-1")
 	for _, ev := range []string{"proposal.submitted", "manifest.approved", "worker.provisioned", "worker.suspended", "worker.terminated"} {
 		contains(auditOut, ev)
@@ -260,5 +274,115 @@ func TestInitAndToken(t *testing.T) {
 	}
 	if fi, _ := os.Stat(tokenPath); fi.Mode().Perm() != 0o600 {
 		t.Errorf("token mode after -force = %v", fi.Mode().Perm())
+	}
+}
+
+// reviewed waits until the checks of an engagement have finished.
+func (h *harness) reviewed(id string) {
+	h.t.Helper()
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		e, err := h.svc.Get(id)
+		if err == nil && e.Review != nil && e.Review.State != engagement.ReviewChecking {
+			return
+		}
+		if time.Now().After(deadline) {
+			h.t.Fatalf("checks of %s did not finish", id)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+// exit makes a worker's container exit and waits for the broker to see it.
+func (h *harness) exit(id, worker string) {
+	h.t.Helper()
+	e, err := h.svc.Get(id)
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	cid := e.Workers[worker].Handle.ContainerID
+	h.fake.Exit(cid, 0)
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		e, err := h.svc.Get(id)
+		if err == nil && e.Workers[worker].Handle.ContainerID == cid && e.Workers[worker].State == engagement.WorkerExited {
+			return
+		}
+		if time.Now().After(deadline) {
+			h.t.Fatalf("%s did not exit", worker)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+func TestReviewPromoteFlow(t *testing.T) {
+	h := newHarness(t)
+	contains := func(out, want string) {
+		t.Helper()
+		if !strings.Contains(out, want) {
+			t.Errorf("output missing %q:\n%s", want, out)
+		}
+	}
+	h.must("", "engagement", "new", "-repo", "toy")
+	h.must("", "brief", "eng-0001", "Make main print hello")
+	h.must("", "propose", "eng-0001", writeFile(t, "coder-1.yaml", coderYAML))
+	h.must("yes\n", "approve", "eng-0001")
+	ws := filepath.Join(h.state, "sandboxes/eng-0001/workers/coder-1/workspace")
+	if err := os.WriteFile(filepath.Join(ws, "main.go"), []byte("package main\n\nfunc main() { println(\"hello\") }\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	h.exit("eng-0001", "coder-1")
+	h.reviewed("eng-0001")
+
+	out := h.must("", "review", "eng-0001")
+	contains(out, "Review of eng-0001, iteration 1 (in_review)")
+	contains(out, "path_policy  only workspaces changed")
+	contains(out, "SKIPPED  tests")
+	contains(out, "modified main.go (coder-1)")
+	contains(out, `+func main() { println("hello") }`)
+	contains(out, "Denied attempts")
+
+	code, out, errOut := h.run("no\n", "promote", "eng-0001")
+	if code != 1 || !strings.Contains(errOut, "not promoted") {
+		t.Errorf("promote answered no: %d %s", code, errOut)
+	}
+	contains(out, "This creates branch adim/eng-0001")
+
+	contains(h.must("", "reject", "eng-0001", "-feedback", "Also say goodbye"), "rejected; eng-0001 is running, iteration 2")
+	h.exit("eng-0001", "coder-1")
+	h.reviewed("eng-0001")
+	contains(h.must("", "review", "eng-0001"), "Your feedback on the previous iteration:\n  Also say goodbye")
+	contains(h.must("promote\n", "promote", "eng-0001"), "promoted eng-0001 to branch adim/eng-0001 (commit ")
+	contains(h.must("", "audit", "verify"), "audit log OK")
+
+	branch, err := exec.Command("git", "-C", filepath.Join(h.repos, "toy"), "log", "-1", "--format=%s%n%(trailers:only)", "adim/eng-0001").Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	contains(string(branch), "Make main print hello")
+	contains(string(branch), "Adim-Approved-By: po")
+}
+
+func TestAmendFlow(t *testing.T) {
+	h := newHarness(t)
+	h.must("", "engagement", "new", "-repo", "toy")
+	h.must("", "brief", "eng-0001", "Fix it")
+	h.must("", "propose", "eng-0001", writeFile(t, "coder-1.yaml", coderYAML))
+	h.must("yes\n", "approve", "eng-0001")
+	longer := strings.Replace(coderYAML, "ttl_minutes: 90", "ttl_minutes: 120", 1)
+	out := h.must("", "amend", "eng-0001", writeFile(t, "coder-1b.yaml", longer), "-rationale", "it needs longer")
+	if !strings.Contains(out, "amendment #1 submitted for eng-0001/coder-1") {
+		t.Errorf("amend: %s", out)
+	}
+	code, out, _ := h.run("n\n", "approve", "eng-0001")
+	if code != 1 || !strings.Contains(out, "ttl_minutes: 90 -> 120") || !strings.Contains(out, "Rationale (written by the proposer") {
+		t.Errorf("approve amendment, answered n: %d\n%s", code, out)
+	}
+	if out := h.must("yes\n", "approve", "eng-0001"); !strings.Contains(out, "amendment approved; eng-0001/coder-1 is running") {
+		t.Errorf("approve amendment: %s", out)
+	}
+	h.must("", "amend", "eng-0001", writeFile(t, "coder-1c.yaml", strings.Replace(coderYAML, "ttl_minutes: 90", "ttl_minutes: 100", 1)))
+	if out := h.must("", "deny", "eng-0001", "-reason", "no"); !strings.Contains(out, "amendment #2 denied") {
+		t.Errorf("deny amendment: %s", out)
 	}
 }

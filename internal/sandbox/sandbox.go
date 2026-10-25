@@ -15,6 +15,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -33,6 +34,22 @@ func (l Layout) BaselineRel(eng string) string {
 // WorkspaceRel is a worker's writable copy of the baseline.
 func (l Layout) WorkspaceRel(eng, worker string) string {
 	return path.Join("sandboxes", eng, "workers", worker, "workspace")
+}
+
+// InputsRel holds a worker's read-only copies of other workers'
+// workspaces, one directory per source.
+func (l Layout) InputsRel(eng, worker string) string {
+	return path.Join("sandboxes", eng, "workers", worker, "inputs")
+}
+
+// ReviewRel holds what the broker builds to check an iteration.
+func (l Layout) ReviewRel(eng string, iteration int) string {
+	return path.Join("sandboxes", eng, "review", strconv.Itoa(iteration))
+}
+
+// EmptyRel is an empty tree, the snapshot of a worker that never ran.
+func (l Layout) EmptyRel(eng string) string {
+	return path.Join("sandboxes", eng, "empty")
 }
 
 // Abs returns the absolute path of a Rel path.

@@ -309,6 +309,9 @@ func approveCmd(args []string, rio IO) error {
 		return err
 	}
 	ctx := context.Background()
+	if e, err := c.Get(ctx, pos[0]); err == nil && e.Amendment != nil {
+		return approveAmendment(ctx, c, pos[0], *yes, rio)
+	}
 	v, err := c.Proposal(ctx, pos[0])
 	if err != nil {
 		return err
@@ -342,7 +345,7 @@ func approveCmd(args []string, rio IO) error {
 
 func denyCmd(args []string, rio IO) error {
 	fs := newFlags("deny", rio)
-	reason := fs.String("reason", "", "why the proposal is denied")
+	reason := fs.String("reason", "", "why the proposal or amendment is denied")
 	pos, err := parseArgs(fs, args)
 	if err != nil || len(pos) != 1 || *reason == "" {
 		return errUsage
@@ -351,7 +354,16 @@ func denyCmd(args []string, rio IO) error {
 	if err != nil {
 		return err
 	}
-	e, err := c.Deny(context.Background(), pos[0], *reason)
+	ctx := context.Background()
+	if e, err := c.Get(ctx, pos[0]); err == nil && e.Amendment != nil {
+		n := e.Amendment.Number
+		if _, err := c.DenyAmendment(ctx, pos[0], *reason); err != nil {
+			return err
+		}
+		_, err = fmt.Fprintf(rio.Out, "amendment #%d denied; %s keeps its current manifest\n", n, e.Amendment.Worker)
+		return err
+	}
+	e, err := c.Deny(ctx, pos[0], *reason)
 	if err != nil {
 		return err
 	}

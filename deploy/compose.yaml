@@ -22,7 +22,9 @@ services:
       - /var/run/docker.sock:/var/run/docker.sock
       - adim-state:/var/lib/adim
       - adim-proxy-sock:/run/adim-proxy
-      - ${ADIM_REPOS:?set ADIM_REPOS to the directory holding target repos}:/repos:ro
+      # Read-write for promotion only (invariant 8): adimd adds one branch
+      # per promoted engagement and never mounts this into a container.
+      - ${ADIM_REPOS:?set ADIM_REPOS to the directory holding target repos}:/repos
     secrets:
       - po_token_sha256
     restart: unless-stopped

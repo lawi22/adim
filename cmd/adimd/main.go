@@ -11,6 +11,7 @@ import (
 	"syscall"
 
 	"github.com/lawi22/adim/internal/broker"
+	"github.com/lawi22/adim/internal/checks"
 	"github.com/lawi22/adim/internal/version"
 )
 
@@ -30,6 +31,9 @@ func run() int {
 	flag.StringVar(&cfg.ProxySocket, "proxy-socket", "/run/adim-proxy/proxy.sock", "unix `socket` the proxy calls adimd on")
 	flag.StringVar(&cfg.ProxyContainer, "proxy-container", "adim-proxy", "the proxy's container `name`")
 	flag.StringVar(&cfg.ProxyURL, "proxy-url", "http://adim-proxy:8080", "`URL` workers reach the proxy at")
+	flag.StringVar(&cfg.GitleaksImage, "gitleaks-image", checks.DefaultGitleaksImage, "pinned secret scanner `image`")
+	flag.IntVar(&cfg.MaxDiffFiles, "max-diff-files", checks.DefaultSizeLimits.Files, "most `files` a promotion may change")
+	flag.Int64Var(&cfg.MaxDiffBytes, "max-diff-bytes", checks.DefaultSizeLimits.Bytes, "most `bytes` a promotion may add or modify")
 	flag.Parse()
 	if *showVersion {
 		fmt.Println(version.String("adimd"))

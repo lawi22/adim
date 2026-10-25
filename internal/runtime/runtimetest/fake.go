@@ -26,8 +26,13 @@ type Fake struct {
 	order      []string
 	// FailWorker makes provisioning of the named worker fail.
 	FailWorker string
+	// CheckFunc answers RunCheck; nil passes every check with no output.
+	CheckFunc  func(runtime.CheckSpec) (*runtime.CheckResult, error)
+	checks     []runtime.CheckSpec
 	proxyCalls int
 }
+
+var _ runtime.Runtime = (*Fake)(nil)
 
 // New returns an empty fake runtime.
 func New() *Fake { return &Fake{containers: map[string]*Container{}} }
@@ -43,6 +48,9 @@ func (f *Fake) Provision(_ context.Context, s runtime.Spec) (runtime.Handle, err
 		return runtime.Handle{}, fmt.Errorf("fake: refusing %s", s.Worker)
 	}
 	id := "c-" + s.Engagement + "-" + s.Worker
+	for n := 2; f.containers[id] != nil; n++ {
+		id = fmt.Sprintf("c-%s-%s#%d", s.Engagement, s.Worker, n)
+	}
 	f.containers[id] = &Container{Spec: s, done: make(chan struct{})}
 	f.order = append(f.order, id)
 	return runtime.Handle{ContainerID: id, Network: runtime.Name(s.Engagement, s.Worker)}, nil
@@ -77,6 +85,43 @@ func (f *Fake) Pause(_ context.Context, h runtime.Handle) error {
 	}
 	c.Paused = true
 	return nil
+}
+
+// Unpause clears a container's paused mark.
+func (f *Fake) Unpause(_ context.Context, h runtime.Handle) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	c := f.containers[h.ContainerID]
+	if c == nil || c.Gone {
+		return runtime.ErrNotFound
+	}
+	c.Paused = false
+	return nil
+}
+
+// RunCheck validates and records the spec, then answers with CheckFunc.
+func (f *Fake) RunCheck(_ context.Context, c runtime.CheckSpec) (*runtime.CheckResult, error) {
+	if err := c.Validate(); err != nil {
+		return nil, err
+	}
+	f.mu.Lock()
+	f.checks = append(f.checks, c)
+	fn := f.CheckFunc
+	f.mu.Unlock()
+	if fn == nil {
+		return &runtime.CheckResult{}, nil
+	}
+	return fn(c)
+}
+
+// RemoveChecks does nothing: fake checks finish before RunCheck returns.
+func (f *Fake) RemoveChecks(context.Context, string) error { return nil }
+
+// Checks returns every check spec run, in order.
+func (f *Fake) Checks() []runtime.CheckSpec {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]runtime.CheckSpec(nil), f.checks...)
 }
 
 // Remove marks a container gone and wakes its waiters.

@@ -21,10 +21,14 @@ const usage = `usage:
   adim engagement show <engagement>
   adim brief <engagement> <text...> | -f <file>
   adim propose <engagement> [-rationale <text>] <manifest.yaml>...
-  adim approve <engagement> [-yes]
-  adim deny <engagement> -reason <text>
+  adim approve <engagement> [-yes]          (the proposal, or a pending amendment)
+  adim deny <engagement> -reason <text>     (the proposal, or a pending amendment)
+  adim amend <engagement> [-rationale <text>] <manifest.yaml>
   adim suspend <engagement> <worker>
   adim terminate <engagement> <worker>
+  adim review <engagement> [-recheck]
+  adim promote <engagement> [-override <check>]... [-yes]
+  adim reject <engagement> -feedback <text> | -f <file>
   adim close <engagement>
   adim manifest render [-catalog file.cue] <manifest.yaml>
   adim audit verify [-log <audit.jsonl>]
@@ -97,6 +101,14 @@ func run(args []string, rio IO) error {
 		return denyCmd(rest, rio)
 	case "suspend", "terminate":
 		return workerCmd(cmd, rest, rio)
+	case "amend":
+		return amendCmd(rest, rio)
+	case "review":
+		return reviewCmd(rest, rio)
+	case "promote":
+		return promoteCmd(rest, rio)
+	case "reject":
+		return rejectCmd(rest, rio)
 	case "close":
 		return closeCmd(rest, rio)
 	default:

@@ -14,6 +14,7 @@ import (
 
 	"github.com/lawi22/adim/catalog"
 	"github.com/lawi22/adim/internal/audit"
+	"github.com/lawi22/adim/internal/checks"
 	"github.com/lawi22/adim/internal/engagement"
 	"github.com/lawi22/adim/internal/manifest"
 	"github.com/lawi22/adim/internal/poapi"
@@ -34,6 +35,9 @@ type Config struct {
 	ProxySocket    string // unix socket the proxy reaches adimd on
 	ProxyContainer string // the proxy's container, attached to worker networks
 	ProxyURL       string // where workers reach the proxy
+	GitleaksImage  string // pinned secret scanner image
+	MaxDiffFiles   int    // most files a promotion may change
+	MaxDiffBytes   int64  // most bytes a promotion may add or modify
 	Logger         *slog.Logger
 }
 
@@ -74,6 +78,8 @@ func Run(ctx context.Context, cfg Config) error {
 		StateDir: cfg.StateDir, Repos: sandbox.Repos{Root: cfg.ReposDir}, Catalog: cat,
 		Runtime: rt, Audit: alog, AuditPath: auditPath,
 		UIDMin: cfg.UIDMin, UIDMax: cfg.UIDMax, Logger: log, ProxyURL: cfg.ProxyURL,
+		GitleaksImage: cfg.GitleaksImage,
+		SizeLimits:    checks.SizeLimits{Files: cfg.MaxDiffFiles, Bytes: cfg.MaxDiffBytes},
 	})
 	if err != nil {
 		return err

@@ -132,8 +132,8 @@ func TestCoderFixesToyRepo(t *testing.T) {
 
 	// Every call went through the proxy and is on record; the sandbox's
 	// refusal is too.
-	if calls := de.entries(t, id, "model.call"); len(calls) != 8 {
-		t.Errorf("model.call entries = %d, want 8", len(calls))
+	if calls := de.entries(t, id, "model.call"); len(calls) != 9 {
+		t.Errorf("model.call entries = %d, want 9", len(calls))
 	}
 	var denied []map[string]any
 	for _, d := range de.entries(t, id, "access.denied") {
