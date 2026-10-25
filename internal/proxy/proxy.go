@@ -118,7 +118,9 @@ func (s *Server) messages(w http.ResponseWriter, r *http.Request) {
 	}
 	defer unlock()
 
-	grant, err := s.broker.Authorize(r.Context(), proxyapi.AuthorizeRequest{TokenHash: hash, Model: req.model, PolicyError: violation})
+	grant, err := s.broker.Authorize(r.Context(), proxyapi.AuthorizeRequest{
+		TokenHash: hash, Model: req.model, PolicyError: violation, Denials: agentDenials(req.fields),
+	})
 	if err != nil {
 		var ae *proxyapi.APIError
 		switch {

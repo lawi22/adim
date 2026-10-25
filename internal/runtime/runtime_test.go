@@ -42,7 +42,7 @@ func TestHostConfigHardening(t *testing.T) {
 	if !hc.ReadonlyRootfs || hc.Privileged {
 		t.Errorf("ReadonlyRootfs = %v, Privileged = %v", hc.ReadonlyRootfs, hc.Privileged)
 	}
-	if !strings.HasPrefix(hc.Tmpfs["/tmp"], "rw,nosuid,nodev,size=") {
+	if !strings.HasPrefix(hc.Tmpfs["/tmp"], "rw,exec,nosuid,nodev,size=") {
 		t.Errorf("Tmpfs = %v", hc.Tmpfs)
 	}
 	if hc.Memory <= 0 || hc.MemorySwap != hc.Memory || hc.NanoCPUs <= 0 || hc.PidsLimit == nil || *hc.PidsLimit <= 0 {

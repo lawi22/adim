@@ -374,3 +374,49 @@ func TestProxyReattached(t *testing.T) {
 	e.running(t)
 	waitFor(t, "proxy check", func() bool { return fake.ProxyConnects() >= 2 })
 }
+
+func TestAgentDenialsLogged(t *testing.T) {
+	e := newEnv(t, runtimetest.New(), "")
+	ctx := context.Background()
+	id, token := e.running(t)
+	d := AgentDenial{Tool: "write_file", Resource: "/baseline/pager/pager.go", Reason: "/baseline is read-only"}
+	if _, err := e.svc.AuthorizeCall(ctx, CallRequest{TokenHash: HashToken(token), Model: "claude-sonnet-5-5", Denials: []AgentDenial{d}}); err != nil {
+		t.Fatal(err)
+	}
+	// Logged even when the call itself is refused.
+	if _, err := e.svc.AuthorizeCall(ctx, CallRequest{TokenHash: HashToken(token), Model: "claude-opus-5-5", Denials: []AgentDenial{d}}); !errors.Is(err, ErrDenied) {
+		t.Fatal(err)
+	}
+	var agent, proxy int
+	for _, en := range e.entries(t, id, "access.denied") {
+		switch en["reported_by"] {
+		case "agent":
+			agent++
+			if en["worker"] != "coder-1" || en["tool"] != "write_file" || en["resource"] != d.Resource || en["actor"] != audit.ActorProxy {
+				t.Errorf("agent denial = %v", en)
+			}
+		case "proxy":
+			proxy++
+		}
+	}
+	if agent != 2 || proxy != 1 {
+		t.Errorf("access.denied: %d from the agent, %d from the proxy; want 2 and 1", agent, proxy)
+	}
+	if w := e.worker(t, id); w.Denials != 1 {
+		t.Errorf("agent denials counted toward the call cap: %d", w.Denials)
+	}
+
+	for _, tt := range []struct {
+		name    string
+		denials []AgentDenial
+	}{
+		{"bad tool", []AgentDenial{{Tool: "rm -rf", Resource: "/x"}}},
+		{"no resource", []AgentDenial{{Tool: "write_file"}}},
+		{"control characters", []AgentDenial{{Tool: "write_file", Resource: "/a\nb"}}},
+		{"too many", slices.Repeat([]AgentDenial{d}, MaxAgentDenials+1)},
+	} {
+		if _, err := e.svc.AuthorizeCall(ctx, CallRequest{TokenHash: HashToken(token), Model: "claude-sonnet-5-5", Denials: tt.denials}); !errors.Is(err, ErrInvalid) {
+			t.Errorf("%s: err = %v, want ErrInvalid", tt.name, err)
+		}
+	}
+}

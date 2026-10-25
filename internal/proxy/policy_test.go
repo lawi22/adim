@@ -3,8 +3,10 @@ package proxy
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
+	"unicode/utf8"
 )
 
 func TestParseRequest(t *testing.T) {
@@ -115,5 +117,63 @@ func TestParseUsage(t *testing.T) {
 	}
 	if _, err := parseUsage([]byte(`nope`)); err == nil {
 		t.Error("parseUsage accepted garbage")
+	}
+}
+
+func TestAgentDenials(t *testing.T) {
+	deny := func(tool, res string) string {
+		b, _ := json.Marshal(map[string]string{"error": "access_denied", "tool": tool, "resource": res, "reason": "read-only"})
+		return string(b)
+	}
+	result := func(isErr bool, content string) string {
+		return fmt.Sprintf(`{"type":"tool_result","tool_use_id":"t","is_error":%v,"content":%s}`, isErr, content)
+	}
+	text := func(s string) string {
+		b, _ := json.Marshal([]map[string]string{{"type": "text", "text": s}})
+		return string(b)
+	}
+	str := func(s string) string { b, _ := json.Marshal(s); return string(b) }
+	body := func(msgs ...string) map[string]json.RawMessage {
+		return map[string]json.RawMessage{"messages": json.RawMessage("[" + strings.Join(msgs, ",") + "]")}
+	}
+	user := func(blocks ...string) string { return `{"role":"user","content":[` + strings.Join(blocks, ",") + `]}` }
+	many := make([]string, 20)
+	for i := range many {
+		many[i] = result(true, text(deny("write_file", fmt.Sprint("/baseline/", i))))
+	}
+	tests := []struct {
+		name string
+		body map[string]json.RawMessage
+		want []string // tool:resource
+	}{
+		{"text blocks", body(user(result(true, text(deny("write_file", "/baseline/a.go"))))), []string{"write_file:/baseline/a.go"}},
+		{"string content", body(user(result(true, str(deny("read_file", "/etc/passwd"))))), []string{"read_file:/etc/passwd"}},
+		{"not an error result", body(user(result(false, text(deny("write_file", "/x"))))), nil},
+		{"an error that is not a denial", body(user(result(true, text("exit code 1")))), nil},
+		{"only the last message", body(user(result(true, text(deny("write_file", "/old")))), `{"role":"assistant","content":"ok"}`, user(result(true, text(deny("write_file", "/new"))))), []string{"write_file:/new"}},
+		{"last message from the assistant", body(user(result(true, text(deny("write_file", "/x")))), `{"role":"assistant","content":"ok"}`), nil},
+		{"plain user text", body(`{"role":"user","content":"hello"}`), nil},
+		{"no messages", map[string]json.RawMessage{}, nil},
+		{"bad tool name", body(user(result(true, text(deny("rm -rf", "/x"))))), []string{"invalid:/x"}},
+		{"control characters dropped", body(user(result(true, text(deny("write_file", "/a\nb\u202ec"))))), []string{"write_file:/abc"}},
+		{"empty resource", body(user(result(true, text(deny("write_file", ""))))), []string{"write_file:(none)"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var got []string
+			for _, d := range agentDenials(tt.body) {
+				got = append(got, d.Tool+":"+d.Resource)
+			}
+			if strings.Join(got, ",") != strings.Join(tt.want, ",") {
+				t.Errorf("agentDenials() = %v, want %v", got, tt.want)
+			}
+		})
+	}
+	if n := len(agentDenials(body(user(many...)))); n != maxDenials {
+		t.Errorf("%d denials reported, want the cap %d", n, maxDenials)
+	}
+	long := agentDenials(body(user(result(true, text(deny("write_file", strings.Repeat("é", 200)))))))
+	if len(long) != 1 || len(long[0].Resource) > 256 || !utf8.ValidString(long[0].Resource) {
+		t.Errorf("long resource = %d bytes, valid %v", len(long[0].Resource), utf8.ValidString(long[0].Resource))
 	}
 }

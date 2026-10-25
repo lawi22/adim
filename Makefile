@@ -4,7 +4,7 @@ VERSION  ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev
 COMMIT   ?= $(shell git rev-parse --short HEAD 2>/dev/null || echo unknown)
 LDFLAGS  := -s -w -X $(PKG).Version=$(VERSION) -X $(PKG).Commit=$(COMMIT)
 
-.PHONY: build build-linux-arm64 smoke-linux-arm64 test lint images integration clean
+.PHONY: build build-linux-arm64 smoke-linux-arm64 test lint images integration demo-repo clean
 
 build:
 	@mkdir -p bin
@@ -31,8 +31,7 @@ lint:
 	go vet ./...
 	golangci-lint run
 
-# Images agents run in, and the proxy. adim/agent-go:dev is the M3
-# placeholder until M5.
+# Images agents run in, and the proxy.
 images:
 	docker build -q -t adim/agent-go:dev -f images/agent.Dockerfile . >/dev/null
 	docker build -q -t adim/proxy:dev -f images/proxy.Dockerfile . >/dev/null
@@ -58,11 +57,22 @@ integration: images
 			-v adim-itest:/var/lib/adim \
 			-v adim-itest-proxy:/run/adim-proxy \
 			-v "$(CURDIR)/bin/itest:/itest:ro" \
+			-v "$(CURDIR)/examples:/examples:ro" -e ADIM_ITEST_EXAMPLES=/examples \
 			-e ADIM_ITEST_STATE=/var/lib/adim -e ADIM_ITEST_VOLUME=adim-itest \
 			-e ADIM_ITEST_PROXY_DIR=/run/adim-proxy -e ADIM_ITEST_PROXY_VOLUME=adim-itest-proxy \
 			adim/itest:dev /itest/$$(basename $$t) -test.v -test.count=1 -test.timeout=10m \
 			|| exit 1; \
 	done
+
+# A git repo of examples/toy-repo under $(ADIM_REPOS), for a demo run.
+demo-repo:
+	@test -n "$(ADIM_REPOS)" || { echo "set ADIM_REPOS"; exit 1; }
+	@test ! -e "$(ADIM_REPOS)/toy-repo" || { echo "$(ADIM_REPOS)/toy-repo exists"; exit 1; }
+	mkdir -p "$(ADIM_REPOS)" && cp -R examples/toy-repo "$(ADIM_REPOS)/toy-repo"
+	git -C "$(ADIM_REPOS)/toy-repo" init -q -b main
+	git -C "$(ADIM_REPOS)/toy-repo" add .
+	git -C "$(ADIM_REPOS)/toy-repo" -c user.name=adim -c user.email=adim@example.com commit -q -m "toy repo with a seeded bug"
+	@echo "$(ADIM_REPOS)/toy-repo is ready"
 
 clean:
 	rm -rf bin

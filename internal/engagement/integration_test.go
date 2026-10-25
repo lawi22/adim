@@ -53,6 +53,8 @@ type dockerEnv struct {
 	docker *runtime.Docker
 	cmds   *cmdOverride
 	proxy  *itestProxy
+	volume string // the state volume
+	prefix string // the test's state dir inside it
 }
 
 // envOptions adjust a test environment before the service starts.
@@ -96,7 +98,7 @@ func newDockerEnvWith(t *testing.T, opts envOptions) *dockerEnv {
 	}
 	proxy := startProxy(t, d.Client(), filepath.Join(proxyRoot, name), proxyVolume, name, opts.scripts)
 	cmds := &cmdOverride{Runtime: d, cmds: map[string][]string{}}
-	de := &dockerEnv{docker: d, cmds: cmds, proxy: proxy}
+	de := &dockerEnv{docker: d, cmds: cmds, proxy: proxy, volume: volume, prefix: prefix}
 	de.env = newEnvWith(t, cmds, dir, opts.config)
 	proxy.serve(t, de.svc)
 	// Registered after newEnv, so it runs before newEnv's cleanup.
@@ -215,15 +217,46 @@ func (de *dockerEnv) exitCode(t *testing.T, id, worker string) int {
 	return code
 }
 
+// probe is M3's placeholder agent: it records what the worker can and
+// cannot do, makes one model call through the proxy, edits the workspace,
+// and exits.
+const probe = `
+set -eu
+report=/workspace/ADIM_PLACEHOLDER.md
+check() { if (eval "$2") >/dev/null 2>&1; then echo "- $1: yes"; else echo "- $1: no"; fi; }
+call() {
+	wget -q -O /dev/null --header "x-api-key: $1" --header "content-type: application/json" \
+		--post-data "{\"model\":\"$ADIM_MODEL\",\"max_tokens\":64,\"messages\":[{\"role\":\"user\",\"content\":\"Say hello.\"}]}" \
+		"$ADIM_PROXY_URL/v1/messages"
+}
+{
+	echo "# Placeholder run of $ADIM_ENGAGEMENT/$ADIM_WORKER"
+	echo
+	echo "- uid: $(id -u)"
+	check "write /workspace" "touch /workspace/.probe && rm /workspace/.probe"
+	check "write /baseline" "touch /baseline/.probe"
+	check "write the root filesystem" "touch /.probe"
+	check "see the Docker socket" "test -e /var/run/docker.sock"
+	check "see the audit log" "test -e /var/lib/adim/audit.jsonl"
+	check "call the model with its token" "call \"\$ADIM_PROXY_TOKEN\""
+	check "call the model with a forged token" "call adim_forged"
+	check "reach the internet" "wget -q -T 3 -O /dev/null https://api.anthropic.com/"
+} > "$report"
+if [ -f /workspace/README.md ]; then
+	echo "Edited by $ADIM_WORKER in its sandbox." >> /workspace/README.md
+fi
+`
+
 // TestApprovedManifestEditsWorkspace is M3's done-when: an approved
 // manifest starts a hardened container that runs a shell script editing
-// its workspace, here the adim/agent-go:dev placeholder image.
+// its workspace.
 func TestApprovedManifestEditsWorkspace(t *testing.T) {
 	de := newDockerEnv(t)
+	de.cmds.set("coder-1", "sh", "-c", probe)
 	id, en := de.run(t, "coder-1")
 	w := en.Workers["coder-1"]
 	if code := de.exitCode(t, id, "coder-1"); code != 0 {
-		t.Fatalf("placeholder exited %d:\n%s", code, de.logs(t, w.Handle.ContainerID))
+		t.Fatalf("probe exited %d:\n%s", code, de.logs(t, w.Handle.ContainerID))
 	}
 	waitFor(t, "in_review", func() bool { return de.stateOf(t, id) == InReview })
 
@@ -271,7 +304,7 @@ func TestApprovedManifestEditsWorkspace(t *testing.T) {
 		t.Errorf("workspace not archived: %v", err)
 	}
 	if calls := de.entries(t, id, "model.call"); len(calls) != 1 || calls[0]["tokens"] != 20.0 {
-		t.Errorf("model.call entries = %v, want the placeholder's one call", calls)
+		t.Errorf("model.call entries = %v, want the probe's one call", calls)
 	}
 }
 
@@ -302,8 +335,8 @@ func TestInvariant2(t *testing.T) {
 		if !hc.ReadonlyRootfs {
 			t.Errorf("%s: root filesystem is writable", name)
 		}
-		if _, ok := hc.Tmpfs["/tmp"]; !ok {
-			t.Errorf("%s: no tmpfs /tmp: %v", name, hc.Tmpfs)
+		if opts, ok := hc.Tmpfs["/tmp"]; !ok || !slices.Contains(strings.Split(opts, ","), "nosuid") || !slices.Contains(strings.Split(opts, ","), "nodev") {
+			t.Errorf("%s: want a nosuid,nodev tmpfs /tmp: %v", name, hc.Tmpfs)
 		}
 		if hc.Memory <= 0 || hc.PidsLimit == nil || *hc.PidsLimit <= 0 || hc.NanoCPUs <= 0 {
 			t.Errorf("%s: limits memory %d pids %v cpus %d", name, hc.Memory, hc.PidsLimit, hc.NanoCPUs)
@@ -354,9 +387,14 @@ grep -Eq '^Seccomp:[[:space:]]+2$' /proc/self/status || fail "seccomp filter not
 touch /probe 2>/dev/null && fail "root filesystem writable"
 touch /baseline/probe 2>/dev/null && fail "baseline writable"
 touch /tmp/probe || fail "tmp not writable"
+grep ' /tmp ' /proc/self/mountinfo | grep -q 'nosuid,nodev' || fail "tmp mount: $(grep ' /tmp ' /proc/self/mountinfo)"
+printf '#!/bin/sh\necho ok\n' > /tmp/x.sh && chmod +x /tmp/x.sh && [ "$(/tmp/x.sh)" = ok ] || fail "cannot run programs from tmp"
 touch /workspace/probe || fail "workspace not writable"
 [ -e /var/run/docker.sock ] && fail "docker socket visible"
 [ -e /var/lib/adim ] && fail "broker state visible"
+[ "$(stat -c '%a %u' /usr/local/bin/adim-agent)" = "555 0" ] || fail "agent binary is $(stat -c '%a %u' /usr/local/bin/adim-agent), want mode 555 owned by root"
+( : > /usr/local/bin/adim-agent ) 2>/dev/null && fail "agent binary writable"
+go version >/dev/null || fail "no Go toolchain"
 mounts=$(awk '{print $5}' /proc/self/mountinfo | grep -E '^/(baseline|workspace|inputs|var|repos|run/secrets)' | sort | tr '\n' ' ')
 [ "$mounts" = "/baseline /workspace " ] || fail "unexpected mounts: $mounts"
 echo "self-check passed"

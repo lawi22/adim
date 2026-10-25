@@ -153,10 +153,13 @@ func HostConfig(s *Spec, stateVolume, volumePrefix string) *container.HostConfig
 		CapDrop:        []string{"ALL"},
 		SecurityOpt:    []string{"no-new-privileges:true", "seccomp=builtin"},
 		ReadonlyRootfs: true,
-		Tmpfs:          map[string]string{"/tmp": "rw,nosuid,nodev,size=" + strconv.FormatInt(s.Limits.TmpfsBytes, 10)},
-		IpcMode:        container.IPCModePrivate,
-		Mounts:         mounts,
-		LogConfig:      container.LogConfig{Type: "json-file", Config: map[string]string{"max-size": "10m", "max-file": "2"}},
+		// exec, because Docker defaults tmpfs to noexec and go test runs
+		// the binaries it builds under /tmp; the workspace is exec-able
+		// anyway. nosuid and nodev stay.
+		Tmpfs:     map[string]string{"/tmp": "rw,exec,nosuid,nodev,size=" + strconv.FormatInt(s.Limits.TmpfsBytes, 10)},
+		IpcMode:   container.IPCModePrivate,
+		Mounts:    mounts,
+		LogConfig: container.LogConfig{Type: "json-file", Config: map[string]string{"max-size": "10m", "max-file": "2"}},
 		Resources: container.Resources{
 			Memory:     s.Limits.MemoryBytes,
 			MemorySwap: s.Limits.MemoryBytes, // no swap

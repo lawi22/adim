@@ -62,6 +62,29 @@ type CallRequest struct {
 	// PolicyError is why the proxy refused the request body, if it did.
 	// The call is then denied, and the attempt logged.
 	PolicyError string
+	// Denials are the access_denied tool results in the request: what the
+	// sandbox refused the agent since its previous call.
+	Denials []AgentDenial
+}
+
+// AgentDenial is an access_denied tool result the agent reported.
+type AgentDenial struct {
+	Tool     string
+	Resource string
+	Reason   string
+}
+
+// MaxAgentDenials is how many denials one call may report.
+const MaxAgentDenials = 16
+
+func (d *AgentDenial) check() error {
+	if !toolNameRE.MatchString(d.Tool) || d.Resource == "" || len(d.Resource) > 256 {
+		return fmt.Errorf("%w: denial for tool %q on %d-byte resource", ErrInvalid, d.Tool, len(d.Resource))
+	}
+	if err := checkNote(d.Resource); err != nil {
+		return err
+	}
+	return checkNote(d.Reason)
 }
 
 // CallGrant lets a call go ahead.
@@ -167,9 +190,26 @@ func (s *Service) AuthorizeCall(ctx context.Context, req CallRequest) (*CallGran
 	if err := checkNote(req.PolicyError); err != nil {
 		return nil, err
 	}
+	if len(req.Denials) > MaxAgentDenials {
+		return nil, fmt.Errorf("%w: %d denials in one call", ErrInvalid, len(req.Denials))
+	}
+	for i := range req.Denials {
+		if err := req.Denials[i].check(); err != nil {
+			return nil, err
+		}
+	}
 	e, w, err := s.byToken(req.TokenHash)
 	if err != nil {
 		return nil, err
+	}
+	// What the sandbox refused is logged whether or not this call goes
+	// ahead; it already happened.
+	for _, d := range req.Denials {
+		if err := s.log(ctx, e.ID, audit.ActorProxy, "access.denied", map[string]any{
+			"worker": w.Name, "tool": d.Tool, "resource": d.Resource, "reason": d.Reason, "reported_by": "agent",
+		}); err != nil {
+			return nil, err
+		}
 	}
 	reason := s.denyReason(e, w, req)
 	if reason == "" {
@@ -180,7 +220,7 @@ func (s *Service) AuthorizeCall(ctx context.Context, req CallRequest) (*CallGran
 		model = "(invalid)"
 	}
 	if err := s.log(ctx, e.ID, audit.ActorProxy, "access.denied", map[string]any{
-		"worker": w.Name, "resource": "model", "model": model, "reason": reason,
+		"worker": w.Name, "resource": "model", "model": model, "reason": reason, "reported_by": "proxy",
 	}); err != nil {
 		return nil, err
 	}

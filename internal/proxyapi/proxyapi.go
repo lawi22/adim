@@ -25,11 +25,21 @@ import (
 // MaxBody bounds a request or response body.
 const MaxBody = 64 << 10
 
-// AuthorizeRequest asks whether a model call may go ahead.
+// AuthorizeRequest asks whether a model call may go ahead. It carries
+// the access_denied results the worker's agent sends back to the model
+// in this call, for adimd to log.
 type AuthorizeRequest struct {
-	TokenHash   string `json:"token_sha256"`
-	Model       string `json:"model"`
-	PolicyError string `json:"policy_error,omitempty"`
+	TokenHash   string   `json:"token_sha256"`
+	Model       string   `json:"model"`
+	PolicyError string   `json:"policy_error,omitempty"`
+	Denials     []Denial `json:"denials,omitempty"`
+}
+
+// Denial is one access_denied tool result the agent reported.
+type Denial struct {
+	Tool     string `json:"tool"`
+	Resource string `json:"resource"`
+	Reason   string `json:"reason"`
 }
 
 // Grant lets a call go ahead.

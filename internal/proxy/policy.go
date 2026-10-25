@@ -9,6 +9,10 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"unicode"
+	"unicode/utf8"
+
+	"github.com/lawi22/adim/internal/proxyapi"
 )
 
 // allowedFields are the Messages API request fields a worker may send.
@@ -230,4 +234,96 @@ func safeText(s string) string {
 		s = s[:64] + "..."
 	}
 	return strconv.Quote(s)
+}
+
+// maxDenials is how many access_denied results one call reports.
+const maxDenials = 16
+
+// agentDenials returns the access_denied tool results in the request's
+// last message. The conversation grows by one exchange per call, so each
+// result is reported once: in the call that first carries it back.
+func agentDenials(fields map[string]json.RawMessage) []proxyapi.Denial {
+	var msgs []struct {
+		Role    string          `json:"role"`
+		Content json.RawMessage `json:"content"`
+	}
+	if json.Unmarshal(fields["messages"], &msgs) != nil || len(msgs) == 0 || msgs[len(msgs)-1].Role != "user" {
+		return nil
+	}
+	var blocks []struct {
+		Type    string          `json:"type"`
+		IsError bool            `json:"is_error"`
+		Content json.RawMessage `json:"content"`
+	}
+	if json.Unmarshal(msgs[len(msgs)-1].Content, &blocks) != nil {
+		return nil // a plain string: no tool results
+	}
+	var out []proxyapi.Denial
+	for _, b := range blocks {
+		if b.Type != "tool_result" || !b.IsError {
+			continue
+		}
+		for _, text := range resultTexts(b.Content) {
+			var d struct {
+				Error    string `json:"error"`
+				Tool     string `json:"tool"`
+				Resource string `json:"resource"`
+				Reason   string `json:"reason"`
+			}
+			if json.Unmarshal([]byte(text), &d) != nil || d.Error != "access_denied" {
+				continue
+			}
+			if len(out) == maxDenials {
+				return out
+			}
+			if !toolNameRE.MatchString(d.Tool) {
+				d.Tool = "invalid"
+			}
+			res := note(d.Resource, 256)
+			if res == "" {
+				res = "(none)"
+			}
+			out = append(out, proxyapi.Denial{Tool: d.Tool, Resource: res, Reason: note(d.Reason, 200)})
+		}
+	}
+	return out
+}
+
+// resultTexts returns the text of a tool_result's content: a string, or a
+// list of text blocks.
+func resultTexts(raw json.RawMessage) []string {
+	var s string
+	if json.Unmarshal(raw, &s) == nil {
+		return []string{s}
+	}
+	var blocks []struct {
+		Type string `json:"type"`
+		Text string `json:"text"`
+	}
+	if json.Unmarshal(raw, &blocks) != nil {
+		return nil
+	}
+	var out []string
+	for _, b := range blocks {
+		if b.Type == "text" {
+			out = append(out, b.Text)
+		}
+	}
+	return out
+}
+
+// note makes agent-supplied text fit the audit log: no control or format
+// characters, at most n bytes, cut on a rune boundary.
+func note(s string, n int) string {
+	s = strings.Map(func(r rune) rune {
+		if unicode.Is(unicode.Cc, r) || unicode.Is(unicode.Cf, r) || r == unicode.ReplacementChar {
+			return -1
+		}
+		return r
+	}, s)
+	for len(s) > n {
+		_, size := utf8.DecodeLastRuneInString(s)
+		s = s[:len(s)-size]
+	}
+	return s
 }

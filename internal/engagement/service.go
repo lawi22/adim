@@ -553,6 +553,7 @@ func (s *Service) provisionWorker(ctx context.Context, e *Engagement, r *manifes
 		Env: map[string]string{
 			"ADIM_ENGAGEMENT": e.ID, "ADIM_WORKER": m.Worker, "ADIM_ROLE": m.Role, "ADIM_MODEL": m.Model,
 			"ADIM_PROXY_URL": s.cfg.ProxyURL, "ADIM_PROXY_TOKEN": token,
+			"ADIM_BRIEF": e.Brief, "ADIM_PURPOSE": m.Purpose,
 		},
 		Limits: s.cfg.Limits,
 	}

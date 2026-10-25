@@ -26,3 +26,13 @@ jobs:
         run: make test
       - name: cross-compile linux/arm64
         run: make build-linux-arm64
+
+  integration:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - name: integration tests
+        run: make integration

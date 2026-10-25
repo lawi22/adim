@@ -14,7 +14,11 @@ func (s *Service) ProxyLedger() proxyapi.Ledger { return ledger{s} }
 type ledger struct{ svc *Service }
 
 func (l ledger) Authorize(ctx context.Context, req proxyapi.AuthorizeRequest) (*proxyapi.Grant, error) {
-	g, err := l.svc.AuthorizeCall(ctx, CallRequest{TokenHash: req.TokenHash, Model: req.Model, PolicyError: req.PolicyError})
+	cr := CallRequest{TokenHash: req.TokenHash, Model: req.Model, PolicyError: req.PolicyError}
+	for _, d := range req.Denials {
+		cr.Denials = append(cr.Denials, AgentDenial(d))
+	}
+	g, err := l.svc.AuthorizeCall(ctx, cr)
 	if err != nil {
 		return nil, ledgerErr(err)
 	}
