@@ -11,6 +11,7 @@ import (
 var mountDescriptions = map[string]string{
 	MountBaseline:  "a read-only copy of the target repo at the engagement's base commit",
 	MountWorkspace: "this worker's own sandbox copy of the repo; nothing leaves it unless you promote it",
+	MountSandboxes: "read-only view of every sandbox in this engagement: the baseline and each worker's workspace and inputs",
 }
 
 var networkDescriptions = map[string]string{

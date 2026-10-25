@@ -47,6 +47,13 @@ func (l Layout) ReviewRel(eng string, iteration int) string {
 	return path.Join("sandboxes", eng, "review", strconv.Itoa(iteration))
 }
 
+// SandboxRel is every sandbox of an engagement, which its PM reads.
+func (l Layout) SandboxRel(eng string) string { return l.sandboxRel(eng) }
+
+// PMSocketRel holds an engagement's PM socket. It is outside the
+// sandboxes, which the PM can read and workers write.
+func (l Layout) PMSocketRel(eng string) string { return path.Join("pm", eng) }
+
 // EmptyRel is an empty tree, the snapshot of a worker that never ran.
 func (l Layout) EmptyRel(eng string) string {
 	return path.Join("sandboxes", eng, "empty")

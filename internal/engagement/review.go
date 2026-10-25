@@ -338,6 +338,8 @@ type ReviewView struct {
 	Workers    []WorkerActivity `json:"workers"`
 	Denials    []DenialView     `json:"denials"`
 	Files      []FileDiff       `json:"files,omitempty"`
+	// Report is the PM's report on this iteration, citations resolved.
+	Report *ReportRecord `json:"report,omitempty"`
 }
 
 // WorkerActivity is one worker's use of what it was granted.
@@ -402,6 +404,9 @@ func (s *Service) Review(id string) (*ReviewView, error) {
 		})
 	}
 	if v.Denials, err = s.denials(id); err != nil {
+		return nil, err
+	}
+	if v.Report, err = s.loadReport(id, e.Iteration); err != nil {
 		return nil, err
 	}
 	if e.Review.State != ReviewDone {

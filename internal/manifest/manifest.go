@@ -28,9 +28,22 @@ const (
 	MountBaseline  = "baseline"
 	MountWorkspace = "workspace"
 	MountInputs    = "inputs"
+	// MountSandboxes is every sandbox of the engagement, read-only; only
+	// the PM profile allows it.
+	MountSandboxes = "sandboxes"
 )
 
-var knownMounts = []string{MountBaseline, MountInputs, MountWorkspace}
+// PMRole and PMWorker name the engagement's PM. Proposals cannot use
+// either for a worker.
+const (
+	PMRole   = "pm"
+	PMWorker = "pm"
+)
+
+// PMPurpose is the purpose of every PM manifest.
+const PMPurpose = "Plan, staff and review this engagement for the PO; never write work product"
+
+var knownMounts = []string{MountBaseline, MountInputs, MountSandboxes, MountWorkspace}
 
 // Manifest is the access spec for one worker, written by the PM and
 // approved by the PO.
@@ -127,8 +140,8 @@ func (m *Manifest) check() error {
 	}{{"read", m.Read}, {"write", m.Write}} {
 		for _, mount := range l.items {
 			if !slices.Contains(knownMounts, mount) {
-				return fmt.Errorf("%s: unknown mount %q (mounts are %q, %q and %q, never host paths)",
-					l.name, mount, MountBaseline, MountInputs, MountWorkspace)
+				return fmt.Errorf("%s: unknown mount %q (mounts are %q, %q, %q and %q, never host paths)",
+					l.name, mount, MountBaseline, MountInputs, MountSandboxes, MountWorkspace)
 			}
 		}
 	}

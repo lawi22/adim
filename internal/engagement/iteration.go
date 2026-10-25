@@ -58,6 +58,11 @@ func (s *Service) Reject(ctx context.Context, id, feedback string) (*Engagement,
 			return nil, err
 		}
 	}
+	// The PM reports on every iteration: it starts again with the
+	// feedback, before the workers, so it is waiting when they start.
+	if err := s.restartPM(ctx, e); err != nil {
+		s.cfg.Logger.Error("restart pm", "engagement", id, "err", err)
+	}
 	// Workers without inputs start now; the rest once their sources finish.
 	for _, name := range restart {
 		w := e.Workers[name]

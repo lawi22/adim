@@ -209,6 +209,10 @@ func printEngagement(w io.Writer, e *engagement.Engagement) error {
 	if e.Proposal != nil {
 		_, _ = fmt.Fprintf(tw, "Proposal:\t#%d, %s (sha256 %s)\n", e.Proposal.Number, strings.Join(e.Proposal.Workers, ", "), e.Proposal.Hash)
 	}
+	if e.PM != nil {
+		_, _ = fmt.Fprintf(tw, "PM:\t%s, uid %d, %s, %d/%d tokens, %d calls\n", e.PM.State, e.PM.UID, e.PM.Model,
+			e.PM.TokensUsed, e.PM.TokenBudget, e.PM.Calls)
+	}
 	if e.ArchiveExpires != nil {
 		_, _ = fmt.Fprintf(tw, "Archive expires:\t%s\n", e.ArchiveExpires.Format("2006-01-02 15:04 MST"))
 	}

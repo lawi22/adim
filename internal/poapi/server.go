@@ -121,6 +121,8 @@ func (s *Server) Handler() http.Handler {
 	// Invariant 8: promotion exists only here, behind the PO token.
 	mux.HandleFunc("POST /v1/engagements/{id}/promote", s.promote)
 	mux.HandleFunc("POST /v1/engagements/{id}/reject", s.reject)
+	mux.HandleFunc("GET /v1/engagements/{id}/pm", s.pm)
+	mux.HandleFunc("POST /v1/engagements/{id}/pm/approve", s.approvePM)
 	mux.HandleFunc("GET /v1/audit", s.auditLog)
 	return s.authenticate(mux)
 }
@@ -260,6 +262,17 @@ func (s *Server) reject(w http.ResponseWriter, r *http.Request) {
 	var req RejectRequest
 	if s.decode(w, r, &req) {
 		s.reply(w, r, func() (any, error) { return s.svc.Reject(detached(r), r.PathValue("id"), req.Feedback) })
+	}
+}
+
+func (s *Server) pm(w http.ResponseWriter, r *http.Request) {
+	s.reply(w, r, func() (any, error) { return s.svc.PM(r.PathValue("id")) })
+}
+
+func (s *Server) approvePM(w http.ResponseWriter, r *http.Request) {
+	var req AmendmentDecision
+	if s.decode(w, r, &req) {
+		s.reply(w, r, func() (any, error) { return s.svc.ApprovePM(detached(r), r.PathValue("id"), req.Hash) })
 	}
 }
 

@@ -9,12 +9,14 @@ import (
 	"cuelang.org/go/cue"
 	"cuelang.org/go/cue/cuecontext"
 	cueerrors "cuelang.org/go/cue/errors"
+	"go.yaml.in/yaml/v3"
 )
 
 // Catalog is a compiled PO-owned profile catalog.
 type Catalog struct {
 	ctx      *cue.Context
 	profiles cue.Value
+	src      []byte
 }
 
 // Resolved is a manifest that passed validation, together with what the
@@ -40,7 +42,41 @@ func LoadCatalog(filename string, src []byte) (*Catalog, error) {
 	if !profiles.Exists() {
 		return nil, fmt.Errorf("load catalog %s: no profiles defined", filename)
 	}
-	return &Catalog{ctx: ctx, profiles: profiles}, nil
+	return &Catalog{ctx: ctx, profiles: profiles, src: slices.Clone(src)}, nil
+}
+
+// Source returns the catalog's CUE source, which the PM reads to staff
+// within the ceiling.
+func (c *Catalog) Source() []byte { return slices.Clone(c.src) }
+
+// PMManifest generates the PM's manifest for an engagement from the pm
+// profile, whose fields must all be concrete.
+func (c *Catalog) PMManifest(engagement string) ([]byte, error) {
+	p := c.profiles.LookupPath(cue.MakePath(cue.Str(PMRole)))
+	if !p.Exists() {
+		return nil, errors.New("the catalog defines no pm profile")
+	}
+	var f struct {
+		Model       string   `json:"model"`
+		Read        []string `json:"read"`
+		Write       []string `json:"write"`
+		Network     []string `json:"network"`
+		TTLMinutes  int      `json:"ttl_minutes"`
+		TokenBudget int      `json:"token_budget"`
+	}
+	if err := p.Decode(&f); err != nil {
+		return nil, fmt.Errorf("pm profile: every field must be concrete: %w", err)
+	}
+	m := Manifest{
+		Engagement: engagement, Worker: PMWorker, Role: PMRole, Model: f.Model,
+		Read: f.Read, Write: f.Write, Network: f.Network, InputsFrom: []string{},
+		TTLMinutes: f.TTLMinutes, TokenBudget: f.TokenBudget, Purpose: PMPurpose,
+	}
+	b, err := yaml.Marshal(&m)
+	if err != nil {
+		return nil, fmt.Errorf("pm manifest: %w", err)
+	}
+	return b, nil
 }
 
 // Roles lists the roles the catalog defines.

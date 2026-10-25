@@ -175,7 +175,7 @@ func (s *Service) byToken(hash string) (*Engagement, *Worker, error) {
 	if err != nil {
 		return nil, nil, err
 	}
-	w := e.Workers[ref.worker]
+	w := e.agent(ref.worker)
 	if w == nil || w.TokenHash != hash {
 		return nil, nil, ErrUnknownToken
 	}
@@ -239,7 +239,7 @@ func (s *Service) AuthorizeCall(ctx context.Context, req CallRequest) (*CallGran
 // denyReason returns why a call is refused, or "".
 func (s *Service) denyReason(e *Engagement, w *Worker, req CallRequest) string {
 	switch {
-	case w.State != WorkerRunning || e.State != Running:
+	case w.State != WorkerRunning || !e.agentMayRun(w):
 		return fmt.Sprintf("worker is %s; its token is revoked", w.State)
 	case !s.cfg.Now().Before(w.Deadline):
 		return "time limit reached"
@@ -334,11 +334,8 @@ func (s *Service) EnforceLimits() error {
 	now := s.cfg.Now()
 	var errs []error
 	for _, e := range engagements {
-		if e.State != Running {
-			continue
-		}
-		for _, w := range e.Workers {
-			if w.State != WorkerRunning || w.Deadline.IsZero() || now.Before(w.Deadline) {
+		for _, w := range e.agents() {
+			if !e.agentMayRun(w) || w.State != WorkerRunning || w.Deadline.IsZero() || now.Before(w.Deadline) {
 				continue
 			}
 			if err := s.suspend(s.bg, e, w, audit.ActorBroker, "time limit reached"); err != nil {
@@ -360,11 +357,8 @@ func (s *Service) checkProxy() {
 		return
 	}
 	for _, e := range engagements {
-		if e.State != Running {
-			continue
-		}
-		for _, w := range e.Workers {
-			if w.State != WorkerRunning {
+		for _, w := range e.agents() {
+			if !e.agentMayRun(w) || w.State != WorkerRunning {
 				continue
 			}
 			if err := s.cfg.Runtime.ConnectProxy(s.bg, w.Handle); err != nil && !errors.Is(err, runtime.ErrNotFound) && s.bg.Err() == nil {

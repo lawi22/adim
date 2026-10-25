@@ -200,6 +200,18 @@ func (c *Client) Reject(ctx context.Context, id, feedback string) (*engagement.E
 	return &e, c.do(ctx, http.MethodPost, "/v1/engagements/"+enc(id)+"/reject", RejectRequest{Feedback: feedback}, &e)
 }
 
+// PM returns the broker-rendered PM the PO would start.
+func (c *Client) PM(ctx context.Context, id string) (*engagement.PMView, error) {
+	var v engagement.PMView
+	return &v, c.do(ctx, http.MethodGet, "/v1/engagements/"+enc(id)+"/pm", nil, &v)
+}
+
+// ApprovePM approves the PM manifest with the given hash and starts it.
+func (c *Client) ApprovePM(ctx context.Context, id, hash string) (*engagement.Engagement, error) {
+	var e engagement.Engagement
+	return &e, c.do(ctx, http.MethodPost, "/v1/engagements/"+enc(id)+"/pm/approve", AmendmentDecision{Hash: hash}, &e)
+}
+
 // AuditLog copies the raw audit log to w.
 func (c *Client) AuditLog(ctx context.Context, w io.Writer) error {
 	return c.do(ctx, http.MethodGet, "/v1/audit", nil, w)

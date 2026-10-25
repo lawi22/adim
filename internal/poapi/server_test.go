@@ -34,6 +34,8 @@ func TestAuthentication(t *testing.T) {
 		{"POST", "/v1/engagements/eng-0001/review/recheck"},
 		{"POST", "/v1/engagements/eng-0001/promote"},
 		{"POST", "/v1/engagements/eng-0001/reject"},
+		{"GET", "/v1/engagements/eng-0001/pm"},
+		{"POST", "/v1/engagements/eng-0001/pm/approve"},
 		{"GET", "/v1/audit"},
 		{"GET", "/nonexistent"},
 	}

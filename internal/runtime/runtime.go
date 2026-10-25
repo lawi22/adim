@@ -38,6 +38,10 @@ const (
 	TargetBaseline  = "/baseline"
 	TargetWorkspace = "/workspace"
 	TargetInputs    = "/inputs"
+	// TargetSandboxes is every sandbox of the engagement, for the PM.
+	TargetSandboxes = "/sandboxes"
+	// TargetPMSocket holds the PM's socket to adimd.
+	TargetPMSocket = "/run/adim"
 	// TargetCheck is where a check container sees what it checks.
 	TargetCheck = "/check"
 )
@@ -193,17 +197,23 @@ func (s *Spec) Validate() error {
 			return fmt.Errorf("worker %s: %s mounted twice", s.Worker, m.Target)
 		}
 		seen[m.Target] = true
+		root := "sandboxes/"
 		switch m.Target {
 		case TargetWorkspace:
-		case TargetBaseline, TargetInputs:
+		case TargetBaseline, TargetInputs, TargetSandboxes:
 			if !m.ReadOnly {
 				return fmt.Errorf("worker %s: %s must be read-only", s.Worker, m.Target)
 			}
+		case TargetPMSocket:
+			if !m.ReadOnly {
+				return fmt.Errorf("worker %s: %s must be read-only", s.Worker, m.Target)
+			}
+			root = "pm/"
 		default:
 			return fmt.Errorf("worker %s: mount target %q is not allowed", s.Worker, m.Target)
 		}
-		if clean := path.Clean(m.Subpath); clean != m.Subpath || !strings.HasPrefix(clean, "sandboxes/") {
-			return fmt.Errorf("worker %s: mount subpath %q is not a clean path under sandboxes/", s.Worker, m.Subpath)
+		if clean := path.Clean(m.Subpath); clean != m.Subpath || !strings.HasPrefix(clean, root) {
+			return fmt.Errorf("worker %s: mount subpath %q is not a clean path under %s", s.Worker, m.Subpath, root)
 		}
 	}
 	for k := range s.Env {

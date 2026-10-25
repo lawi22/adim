@@ -29,3 +29,24 @@ profiles: tester: #Profile & {
 	ttl_minutes:  <=60
 	token_budget: <=200000
 }
+
+// The PM plans, staffs and reviews an engagement but never writes work
+// product. The broker generates its manifest from this profile, so every
+// field is concrete; the PO approves it with `adim pm start`.
+#PMProfile: {
+	role:         "pm"
+	image:        string
+	model:        string
+	read:         ["baseline", "sandboxes"]
+	write:        []
+	network:      ["proxy"]
+	ttl_minutes:  int & >0
+	token_budget: int & >0
+}
+
+profiles: pm: #PMProfile & {
+	image:        "adim/agent-go:dev"
+	model:        "claude-opus-5-5"
+	ttl_minutes:  240
+	token_budget: 500000
+}

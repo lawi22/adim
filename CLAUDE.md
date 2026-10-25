@@ -31,5 +31,7 @@ integration tests in a container that holds the Docker socket, a state
 volume and the proxy socket volume, as adimd does; each test starts its
 own scripted adim-proxy.
 
-`make demo ADIM_REPOS=<dir>` runs the scripted M6 demo against the
-compose stack, after `adim init` and `make demo-repo ADIM_REPOS=<dir>`.
+`make demo ADIM_REPOS=<dir>` runs the scripted M6 demo (you as the PM)
+against the compose stack, after `adim init` and `make demo-repo
+ADIM_REPOS=<dir>`; `make demo-pm` runs the M7 demo with the PM agent, on
+a fresh stack.

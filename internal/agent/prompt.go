@@ -6,6 +6,12 @@ import (
 	"strings"
 )
 
+// System is a worker's system prompt.
+func (t *Tools) System(task Task) string { return systemPrompt(task, t) }
+
+// Prompt is a worker's first message.
+func (t *Tools) Prompt(task Task) string { return taskPrompt(task) }
+
 // systemPrompt tells the model where it is and what it may do. It states
 // the sandbox as fact; the container enforces it either way.
 func systemPrompt(task Task, tools *Tools) string {

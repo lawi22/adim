@@ -141,15 +141,14 @@ func (t *Tools) Run(ctx context.Context, name string, input json.RawMessage) Res
 
 // resolve maps a tool path to a mount and a path relative to it.
 func (t *Tools) resolve(tool, p string, write bool) (*Mount, string, string, *Result) {
-	home := t.home()
-	if home == nil {
-		r := denied(tool, p, "no writable workspace is mounted")
-		return nil, "", "", &r
-	}
 	var m *Mount
 	rel := p
 	if p == "" || !path.IsAbs(p) {
-		m = home
+		// Relative paths are relative to the workspace.
+		if m = t.home(); m == nil {
+			r := denied(tool, p, "no writable workspace is mounted; use an absolute path")
+			return nil, "", "", &r
+		}
 	} else {
 		clean := path.Clean(p)
 		for i := range t.Mounts {

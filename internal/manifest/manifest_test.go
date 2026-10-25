@@ -1,6 +1,7 @@
 package manifest
 
 import (
+	"slices"
 	"strings"
 	"testing"
 
@@ -113,7 +114,7 @@ func TestParseAndValidate(t *testing.T) {
 		// Unknown roles.
 		{"unknown role", func(t *testing.T) string {
 			return edit(t, coderYAML, "role: coder", "role: admin")
-		}, `unknown role "admin" (catalog roles: coder, tester)`},
+		}, `unknown role "admin" (catalog roles: coder, tester, pm)`},
 		{"role naming a definition", func(t *testing.T) string {
 			return edit(t, coderYAML, "role: coder", `role: "#Profile"`)
 		}, `role "#Profile" is invalid`},
@@ -160,7 +161,7 @@ func TestParseAndValidate(t *testing.T) {
 		}, `exceeds profile "tester": write: incompatible list lengths (0 and 1)`},
 		{"host path as mount", func(t *testing.T) string {
 			return edit(t, coderYAML, "read: [baseline]", "read: [/etc]")
-		}, `read: unknown mount "/etc" (mounts are "baseline", "inputs" and "workspace", never host paths)`},
+		}, `read: unknown mount "/etc" (mounts are "baseline", "inputs", "sandboxes" and "workspace", never host paths)`},
 		{"traversal as mount", func(t *testing.T) string {
 			return edit(t, coderYAML, "write: [workspace]", "write: [../workspace]")
 		}, `write: unknown mount "../workspace"`},
@@ -269,5 +270,44 @@ profiles: x: #P & {ttl_minutes: -1}`, "profiles.x.ttl_minutes: invalid value -1"
 				t.Errorf("error = %v, want it to contain %q", err, tt.wantErr)
 			}
 		})
+	}
+}
+
+func TestPMManifest(t *testing.T) {
+	c := defaultCatalog(t)
+	b, err := c.PMManifest("eng-0007")
+	if err != nil {
+		t.Fatal(err)
+	}
+	m, err := Parse(b)
+	if err != nil {
+		t.Fatalf("generated PM manifest does not parse: %v\n%s", err, b)
+	}
+	r, err := c.Validate(m)
+	if err != nil {
+		t.Fatalf("generated PM manifest does not validate: %v\n%s", err, b)
+	}
+	if m.Worker != PMWorker || m.Role != PMRole || m.Model != "claude-opus-5-5" || len(m.Write) != 0 ||
+		!slices.Equal(m.Read, []string{"baseline", "sandboxes"}) || r.Image != "adim/agent-go:dev" {
+		t.Errorf("PM manifest = %+v", m)
+	}
+	again, _ := c.PMManifest("eng-0007")
+	if string(again) != string(b) {
+		t.Error("PM manifest generation is not deterministic")
+	}
+
+	// Only the PM profile may read every sandbox, and the PM cannot write.
+	for _, tt := range []struct{ name, yaml string }{
+		{"coder reads sandboxes", strings.Replace(coderYAML, "read: [baseline]", "read: [baseline, sandboxes]", 1)},
+		{"pm writes", strings.Replace(string(b), "write: []", "write: [workspace]", 1)},
+		{"pm over its budget", strings.Replace(string(b), "token_budget: 500000", "token_budget: 600000", 1)},
+	} {
+		m, err := Parse([]byte(tt.yaml))
+		if err != nil {
+			continue // refused even earlier
+		}
+		if _, err := c.Validate(m); err == nil {
+			t.Errorf("%s: accepted", tt.name)
+		}
 	}
 }

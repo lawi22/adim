@@ -31,6 +31,15 @@ var (
 	ErrTurns = errors.New("turn limit reached")
 )
 
+// Toolbox is what an agent can do and how it is told so: the worker's
+// sandbox tools, or the PM's.
+type Toolbox interface {
+	Definitions() []anthropic.ToolUnionParam
+	Run(ctx context.Context, name string, input json.RawMessage) Result
+	System(task Task) string // the system prompt
+	Prompt(task Task) string // the first user message
+}
+
 // Messages is the part of the SDK the loop uses.
 type Messages interface {
 	New(ctx context.Context, body anthropic.MessageNewParams, opts ...option.RequestOption) (*anthropic.Message, error)
@@ -63,7 +72,7 @@ type Outcome struct {
 }
 
 // Run drives the model until it calls finish.
-func Run(ctx context.Context, m Messages, tools *Tools, task Task, cfg Config) (*Outcome, error) {
+func Run(ctx context.Context, m Messages, tools Toolbox, task Task, cfg Config) (*Outcome, error) {
 	if cfg.MaxTurns <= 0 {
 		cfg.MaxTurns = DefaultMaxTurns
 	}
@@ -77,9 +86,9 @@ func Run(ctx context.Context, m Messages, tools *Tools, task Task, cfg Config) (
 	params := anthropic.MessageNewParams{
 		Model:     task.Model,
 		MaxTokens: cfg.MaxTokens,
-		System:    []anthropic.TextBlockParam{{Text: systemPrompt(task, tools)}},
+		System:    []anthropic.TextBlockParam{{Text: tools.System(task)}},
 		Tools:     tools.Definitions(),
-		Messages:  []anthropic.MessageParam{anthropic.NewUserMessage(anthropic.NewTextBlock(taskPrompt(task)))},
+		Messages:  []anthropic.MessageParam{anthropic.NewUserMessage(anthropic.NewTextBlock(tools.Prompt(task)))},
 	}
 	out := &Outcome{}
 	for out.Turns < cfg.MaxTurns {

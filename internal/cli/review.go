@@ -76,6 +76,8 @@ func printReview(w io.Writer, v *engagement.ReviewView) error {
 		_, _ = fmt.Fprintf(w, "  #%d %s %s: %s (reported by %s)\n", d.Seq, safeText(d.Worker), safeText(what), safeText(d.Reason), safeText(d.ReportedBy))
 	}
 
+	printReport(w, v.Report)
+
 	if v.Checks == nil || v.Checks.State != engagement.ReviewDone {
 		return nil
 	}
@@ -293,4 +295,33 @@ func approveAmendment(ctx context.Context, c *poapi.Client, id string, yes bool,
 	}
 	_, err = fmt.Fprintf(out, "amendment approved; %s/%s is %s\n", e.ID, v.Worker, e.Workers[v.Worker].State)
 	return err
+}
+
+// printReport shows the PM's report: its text is the PM's and tainted;
+// what each citation points to is read from the audit log by the broker.
+func printReport(w io.Writer, r *engagement.ReportRecord) {
+	if r == nil {
+		return
+	}
+	_, _ = fmt.Fprintf(w, "\nPM report (written by the PM, tainted; citations resolved by the broker: %d claim(s), %d uncited, %d unresolved):\n",
+		len(r.Claims), r.Uncited, r.Unresolved)
+	_, _ = fmt.Fprintf(w, "%s\n", indent(safeText(r.Summary)))
+	for i, c := range r.Claims {
+		flag := "cited"
+		if c.Flag != "" {
+			flag = strings.ToUpper(c.Flag)
+		}
+		_, _ = fmt.Fprintf(w, "\n  %d. [%s] %s\n", i+1, flag, safeText(c.Text))
+		for _, ci := range c.Cites {
+			if !ci.Resolved {
+				_, _ = fmt.Fprintf(w, "       #%d: not an entry of this engagement\n", ci.Seq)
+				continue
+			}
+			who := ""
+			if ci.Worker != "" {
+				who = " (" + safeText(ci.Worker) + ")"
+			}
+			_, _ = fmt.Fprintf(w, "       #%d: %s by %s%s\n", ci.Seq, ci.Event, ci.Actor, who)
+		}
+	}
 }

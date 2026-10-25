@@ -13,6 +13,8 @@ import (
 
 	"github.com/anthropics/anthropic-sdk-go"
 	"github.com/anthropics/anthropic-sdk-go/option"
+
+	"github.com/lawi22/adim/internal/pmapi"
 )
 
 // Exit codes of adim-agent.
@@ -22,6 +24,9 @@ const (
 	ExitRefused  = 3
 	ExitTurns    = 4
 )
+
+// pmRole is the role the broker gives the PM.
+const pmRole = "pm"
 
 // Main runs the agent from the environment the broker sets, and returns
 // the process exit code. The outcome is printed to stdout as one JSON
@@ -49,7 +54,15 @@ func Main(ctx context.Context, getenv func(string) string, environ []string, std
 		option.WithMaxRetries(2),
 		option.WithRequestTimeout(10*time.Minute),
 	)
-	tools := &Tools{Mounts: DefaultMounts, Env: commandEnv(environ)}
+	var tools Toolbox = &Tools{Mounts: DefaultMounts, Env: commandEnv(environ)}
+	if task.Role == pmRole {
+		sock := getenv("ADIM_PM_SOCKET")
+		if sock == "" {
+			log.Error("missing ADIM_PM_SOCKET")
+			return ExitError
+		}
+		tools = &PMTools{FS: &Tools{Mounts: PMMounts}, Client: pmapi.NewClient(sock)}
+	}
 	log.Info("starting", "engagement", task.Engagement, "worker", task.Worker, "model", task.Model, "iteration", task.Iteration)
 	out, err := Run(ctx, &client.Messages, tools, task, Config{Logger: log})
 	code := ExitFinished

@@ -13,3 +13,10 @@ response per line, from the start.
     deletes `pager/config.go`, reruns the tests and finishes.
   - `tester-1.jsonl`: in each iteration, lists coder-1's snapshot under
     `/inputs`, runs `go vet` and `go test` on it, and finishes.
+  - `pm.jsonl`: the PM for `make demo-pm`. It reads the status and the
+    baseline, proposes coder-1 and tester-1 for eng-0001, waits for the
+    review, reads the audit log and submits a report whose claims cite
+    fixed audit sequence numbers, then finishes. After the PO rejects, it
+    starts again, waits, and reports on iteration 2. The numbers hold for
+    a fresh engagement driven as in `TestPMDemo`; `adim review` shows
+    what each one resolves to.

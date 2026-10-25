@@ -5,9 +5,11 @@ package engagement
 
 import (
 	"errors"
+	"maps"
 	"slices"
 	"time"
 
+	"github.com/lawi22/adim/internal/manifest"
 	"github.com/lawi22/adim/internal/runtime"
 )
 
@@ -87,6 +89,41 @@ type Engagement struct {
 	Amendments int        `json:"amendments"`
 	Review     *Review    `json:"review,omitempty"`
 	Promotion  *Promotion `json:"promotion,omitempty"`
+	// PM is the engagement's PM agent, once the PO started it.
+	PM *Worker `json:"pm,omitempty"`
+	// Denial is the PO's reason for denying the last proposal, for the PM.
+	Denial string `json:"denial,omitempty"`
+	// Reported is the last iteration the PM reported on.
+	Reported int `json:"reported,omitempty"`
+}
+
+// agent returns the worker or, for the PM's name, the PM.
+func (e *Engagement) agent(name string) *Worker {
+	if name == manifest.PMWorker {
+		return e.PM
+	}
+	return e.Workers[name]
+}
+
+// agentMayRun reports whether the engagement's state lets an agent work:
+// workers only while it runs, the PM until it is promoted or closed.
+func (e *Engagement) agentMayRun(w *Worker) bool {
+	if w == e.PM {
+		return e.State != Promoted && e.State != Closed
+	}
+	return e.State == Running
+}
+
+// agents returns every worker and the PM, if any.
+func (e *Engagement) agents() []*Worker {
+	out := make([]*Worker, 0, len(e.Workers)+1)
+	for _, name := range slices.Sorted(maps.Keys(e.Workers)) {
+		out = append(out, e.Workers[name])
+	}
+	if e.PM != nil {
+		out = append(out, e.PM)
+	}
+	return out
 }
 
 // Amendment is a pending change to one worker's manifest.
@@ -148,6 +185,8 @@ type Worker struct {
 	TokensUsed int64  `json:"tokens_used"` // this iteration
 	Calls      int64  `json:"calls"`       // this iteration
 	Denials    int64  `json:"denials"`
+	// Iteration is the iteration the worker was last started for.
+	Iteration int `json:"iteration,omitempty"`
 	// TotalTokens and TotalCalls span every iteration.
 	TotalTokens int64 `json:"total_tokens"`
 	TotalCalls  int64 `json:"total_calls"`

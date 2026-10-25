@@ -9,7 +9,8 @@ import (
 	"fmt"
 	"io/fs"
 	"log/slog"
-	"maps"
+	"net"
+	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
@@ -23,6 +24,7 @@ import (
 	"github.com/lawi22/adim/internal/canonjson"
 	"github.com/lawi22/adim/internal/checks"
 	"github.com/lawi22/adim/internal/manifest"
+	"github.com/lawi22/adim/internal/pmapi"
 	"github.com/lawi22/adim/internal/runtime"
 	"github.com/lawi22/adim/internal/sandbox"
 )
@@ -64,6 +66,11 @@ type Config struct {
 	GitleaksImage string
 	// CheckLimits bound each check container.
 	CheckLimits runtime.Limits
+	// ListenPM opens the socket an engagement's PM reaches adimd on; nil
+	// means a unix socket under StateDir, owned by the PM's uid.
+	ListenPM func(engagement string, uid int) (net.Listener, error)
+	// PMPoll is how often a PM's wait checks for changes.
+	PMPoll time.Duration
 }
 
 // Service runs engagements. Its methods are safe for concurrent use; one
@@ -78,6 +85,8 @@ type Service struct {
 	tokens map[string]workerRef
 	// checking holds the cancel func of each engagement's running checks.
 	checking map[string]context.CancelFunc
+	// pmServers serve each engagement's PM socket.
+	pmServers map[string]*http.Server
 
 	bg     context.Context
 	stop   context.CancelFunc
@@ -124,15 +133,19 @@ func New(cfg Config) (*Service, error) {
 	if cfg.CheckLimits == (runtime.Limits{}) {
 		cfg.CheckLimits = cfg.Limits
 	}
+	if cfg.ListenPM == nil {
+		cfg.ListenPM = listenPM(cfg.StateDir, cfg.NoChown)
+	}
 	bg, stop := context.WithCancel(context.Background())
 	s := &Service{
-		cfg:      cfg,
-		store:    store{dir: cfg.StateDir},
-		layout:   sandbox.Layout{Root: cfg.StateDir},
-		tokens:   map[string]workerRef{},
-		checking: map[string]context.CancelFunc{},
-		bg:       bg,
-		stop:     stop,
+		cfg:       cfg,
+		store:     store{dir: cfg.StateDir},
+		layout:    sandbox.Layout{Root: cfg.StateDir},
+		tokens:    map[string]workerRef{},
+		checking:  map[string]context.CancelFunc{},
+		pmServers: map[string]*http.Server{},
+		bg:        bg,
+		stop:      stop,
 	}
 	if err := s.reconcile(); err != nil {
 		stop()
@@ -148,6 +161,9 @@ func New(cfg Config) (*Service, error) {
 func (s *Service) Shutdown() {
 	s.mu.Lock()
 	s.closed = true
+	for id := range s.pmServers {
+		s.stopPM(id)
+	}
 	s.mu.Unlock()
 	s.stop()
 	s.wg.Wait()
@@ -302,7 +318,7 @@ func (s *Service) Propose(ctx context.Context, id, actor string, manifests [][]b
 	}); err != nil {
 		return nil, err
 	}
-	e.Proposal, e.Proposals, e.State = p, p.Number, Proposed
+	e.Proposal, e.Proposals, e.State, e.Denial = p, p.Number, Proposed, ""
 	return e, s.store.save(e)
 }
 
@@ -332,6 +348,9 @@ func (s *Service) checkProposal(id string, manifests [][]byte) ([]proposedManife
 		}
 		if seen[m.Worker] {
 			return nil, fmt.Errorf("%w: worker %s is proposed twice", ErrInvalid, m.Worker)
+		}
+		if m.Role == manifest.PMRole || m.Worker == manifest.PMWorker {
+			return nil, fmt.Errorf("%w: the PM is not proposed; the PO starts it with `adim pm start`", ErrInvalid)
 		}
 		seen[m.Worker] = true
 		out = append(out, proposedManifest{Resolved: r, raw: b})
@@ -473,7 +492,7 @@ func (s *Service) Deny(ctx context.Context, id, reason string) (*Engagement, err
 	}); err != nil {
 		return nil, err
 	}
-	e.State, e.Proposal = Draft, nil
+	e.State, e.Proposal, e.Denial = Draft, nil, reason
 	return e, s.store.save(e)
 }
 
@@ -558,8 +577,9 @@ func (s *Service) Provision(ctx context.Context, id string) (*Engagement, error)
 }
 
 // approvedManifests scans the verified audit log for the PO's approval of
-// proposal hash on engagement id, and every amendment approved since. It
-// returns, per worker, the manifest hashes the PO approved. A broken
+// proposal hash on engagement id, every amendment approved since, and the
+// PM's approval. It returns, per worker, the manifest hashes the PO
+// approved. With hash empty, no proposal approval is required. A broken
 // chain refuses everything.
 func (s *Service) approvedManifests(id, hash string) (map[string]map[string]bool, error) {
 	found := false
@@ -580,18 +600,27 @@ func (s *Service) approvedManifests(id, hash string) (map[string]map[string]bool
 				Hash      string            `json:"manifests_sha256"`
 				Manifests map[string]string `json:"manifests"`
 			}
-			if json.Unmarshal(en.Data, &d) == nil && d.Hash == hash {
+			if json.Unmarshal(en.Data, &d) == nil && d.Hash == hash && hash != "" {
 				found = true
 				for w, h := range d.Manifests {
-					add(w, h)
+					if w != manifest.PMWorker {
+						add(w, h)
+					}
 				}
+			}
+		case "pm.approved":
+			var d struct {
+				Hash string `json:"manifest_sha256"`
+			}
+			if json.Unmarshal(en.Data, &d) == nil && d.Hash != "" {
+				add(manifest.PMWorker, d.Hash)
 			}
 		case "amendment.approved":
 			var d struct {
 				Worker string `json:"worker"`
 				Hash   string `json:"manifest_sha256"`
 			}
-			if json.Unmarshal(en.Data, &d) == nil && d.Worker != "" && d.Hash != "" {
+			if json.Unmarshal(en.Data, &d) == nil && d.Worker != "" && d.Worker != manifest.PMWorker && d.Hash != "" {
 				add(d.Worker, d.Hash)
 			}
 		}
@@ -600,7 +629,7 @@ func (s *Service) approvedManifests(id, hash string) (map[string]map[string]bool
 	if err != nil {
 		return nil, fmt.Errorf("refusing to provision: %w", err)
 	}
-	if !found {
+	if !found && hash != "" {
 		return nil, fmt.Errorf("refusing to provision %s: no PO approval of proposal %s in the audit log", id, hash)
 	}
 	return approved, nil
@@ -609,7 +638,14 @@ func (s *Service) approvedManifests(id, hash string) (map[string]map[string]bool
 // workerManifest re-reads, re-validates and re-hashes the manifest a
 // worker runs under, and checks that the PO approved exactly it.
 func (s *Service) workerManifest(e *Engagement, w *Worker) (*manifest.Resolved, error) {
-	approved, err := s.approvedManifests(e.ID, e.Proposal.Hash)
+	proposal := ""
+	if w.Name != manifest.PMWorker {
+		if e.Proposal == nil {
+			return nil, fmt.Errorf("refusing to provision %s/%s: no proposal", e.ID, w.Name)
+		}
+		proposal = e.Proposal.Hash
+	}
+	approved, err := s.approvedManifests(e.ID, proposal)
 	if err != nil {
 		return nil, err
 	}
@@ -669,6 +705,20 @@ func (s *Service) startWorker(ctx context.Context, e *Engagement, w *Worker, r *
 			Subpath: s.layout.InputsRel(e.ID, m.Worker), Target: runtime.TargetInputs, ReadOnly: true,
 		})
 	}
+	if slices.Contains(m.Read, manifest.MountSandboxes) {
+		spec.Mounts = append(spec.Mounts, runtime.Mount{
+			Subpath: s.layout.SandboxRel(e.ID), Target: runtime.TargetSandboxes, ReadOnly: true,
+		})
+	}
+	if m.Role == manifest.PMRole {
+		if err := s.servePM(e, w); err != nil {
+			return err
+		}
+		spec.Mounts = append(spec.Mounts, runtime.Mount{
+			Subpath: s.layout.PMSocketRel(e.ID), Target: runtime.TargetPMSocket, ReadOnly: true,
+		})
+		env["ADIM_PM_SOCKET"] = pmapi.SocketPath
+	}
 	if slices.Contains(m.Write, manifest.MountWorkspace) {
 		rel := s.layout.WorkspaceRel(e.ID, m.Worker)
 		if _, err := os.Lstat(s.layout.Abs(rel)); errors.Is(err, fs.ErrNotExist) {
@@ -695,7 +745,7 @@ func (s *Service) startWorker(ctx context.Context, e *Engagement, w *Worker, r *
 	}
 	w.Handle, w.State, w.ExitCode = h, WorkerRunning, nil
 	w.Model, w.TokenBudget, w.Deadline, w.TokenHash = m.Model, int64(m.TokenBudget), deadline, tokenHash
-	w.TokensUsed, w.Calls, w.Denials = 0, 0, 0
+	w.TokensUsed, w.Calls, w.Denials, w.Iteration = 0, 0, 0, e.Iteration
 	s.tokens[tokenHash] = workerRef{engagement: e.ID, worker: m.Worker}
 	return s.log(ctx, e.ID, audit.ActorBroker, "worker.provisioned", map[string]any{
 		"worker": m.Worker, "role": m.Role, "uid": w.UID, "image": r.Image,
@@ -744,7 +794,7 @@ func (s *Service) allocateUID() (int, error) {
 		if e.State == Closed {
 			continue
 		}
-		for _, w := range e.Workers {
+		for _, w := range e.agents() {
 			inUse[w.UID] = true
 		}
 	}
@@ -795,7 +845,7 @@ func (s *Service) workerExited(id, worker string, h runtime.Handle, code int) er
 	if err != nil {
 		return err
 	}
-	w := e.Workers[worker]
+	w := e.agent(worker)
 	if w == nil || !w.State.active() || w.Handle.ContainerID != h.ContainerID {
 		return nil // terminated, closed or re-provisioned by the broker; already logged
 	}
@@ -807,6 +857,13 @@ func (s *Service) workerExited(id, worker string, h runtime.Handle, code int) er
 	w.State, w.ExitCode = WorkerExited, &code
 	if err := s.store.save(e); err != nil {
 		return err
+	}
+	// A PM that was still finishing the previous iteration when the PO
+	// rejected it starts again for the new one.
+	if w == e.PM && e.State == Running && w.Iteration < e.Iteration {
+		if err := s.restartPM(s.bg, e); err != nil {
+			s.cfg.Logger.Error("restart pm", "engagement", id, "err", err)
+		}
 	}
 	return s.advance(s.bg, e)
 }
@@ -943,8 +1000,8 @@ func (s *Service) teardown(ctx context.Context, e *Engagement, actor, reason str
 	if err := s.cfg.Runtime.RemoveChecks(ctx, e.ID); err != nil {
 		return fmt.Errorf("close %s: %w", e.ID, err)
 	}
-	for _, name := range slices.Sorted(maps.Keys(e.Workers)) {
-		w := e.Workers[name]
+	for _, w := range e.agents() {
+		name := w.Name
 		if w.Handle.ContainerID != "" || w.Handle.Network != "" {
 			if err := s.cfg.Runtime.Remove(ctx, w.Handle); err != nil {
 				return fmt.Errorf("close %s: remove %s: %w", e.ID, name, err)
@@ -960,6 +1017,7 @@ func (s *Service) teardown(ctx context.Context, e *Engagement, actor, reason str
 		}
 		w.State = WorkerTerminated
 	}
+	s.stopPM(e.ID)
 	expires, err := s.layout.Archive(e.ID, s.cfg.Now(), s.cfg.Retention)
 	if err != nil {
 		return err
@@ -993,10 +1051,13 @@ func (s *Service) reconcile() error {
 		return err
 	}
 	for _, e := range engagements {
-		for name, w := range e.Workers {
+		for _, w := range e.agents() {
 			if w.TokenHash != "" {
-				s.tokens[w.TokenHash] = workerRef{engagement: e.ID, worker: name}
+				s.tokens[w.TokenHash] = workerRef{engagement: e.ID, worker: w.Name}
 			}
+		}
+		if err := s.reconcilePM(e); err != nil {
+			return err
 		}
 		if e.State == InReview && e.Review != nil && e.Review.State == ReviewChecking {
 			// The broker stopped mid-check: run them again.
