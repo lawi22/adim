@@ -306,7 +306,10 @@ func TestBrowserLoop(t *testing.T) {
 	if _, err := pm.Propose(bg, pmapi.ProposeRequest{Manifests: []string{coder(200000)}, Rationale: pwn}); err != nil {
 		t.Fatal(err)
 	}
-	run("second proposal", chromedp.WaitVisible(css("#proposal")))
+	// Wait for the new proposal, not the denied one still on screen.
+	if _, err := chromedp.Run(ctx, chromedp.Poll[bool](`(document.getElementById("proposal") || {}).textContent?.includes("Proposal #2") === true`)); err != nil {
+		fail("second proposal", err)
+	}
 	if got := textOf("#proposal"); !strings.Contains(got, `<img src=x onerror="window.__pwned=1">`) || !strings.Contains(got, "token_budget") && !strings.Contains(got, "200,000") {
 		t.Errorf("proposal card does not show the rationale as text:\n%s", got)
 	}
