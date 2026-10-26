@@ -56,6 +56,7 @@ These are settled; Claude Code should not revisit them without asking.
 | Broker checks | Path policy, diff size limit, gitleaks secret scan, clean-room test rerun | Easiest first, most convincing last |
 | PM | One PM per engagement | Simple; prompt work and context wiping come later |
 | Caller identity | PO: CLI `adim` to `adimd` over local HTTP with a PO token. PM and proxy: one unix socket each | The socket a request arrives on identifies the caller |
+| GUI | `adim ui`: the native CLI serves an embedded vanilla-JS app on 127.0.0.1 and forwards calls to adimd with the PO token | No new dependencies; the browser never holds the token; adimd stays API-only |
 
 ## Runtime topology
 
@@ -67,7 +68,7 @@ Everything except the PO's CLI and the witness runs as containers inside Docker'
 | `adim-proxy` | Container | Every agent's internal network, plus the default bridge | Its own socket to `adimd` | The real Anthropic API key, as a Docker secret |
 | PM | Container, unique UID | Its own internal network | All sandboxes in its engagement and the audit log, read-only; `pm.sock` | Its socket and a proxy token |
 | Worker | Container, unique UID | Its own internal network | `baseline` read-only, `workspace` read-write, `inputs` read-only | A per-worker proxy token |
-| `adim` (PO CLI) | Native binary on the PO's machine | Host | — | The PO token, in `~/.adim/token` (mode 0600) |
+| `adim` (PO CLI) and the local UI | Native binary on the PO's machine; `adim ui` serves the GUI on 127.0.0.1 | Host | — | The PO token, in `~/.adim/token` (mode 0600) |
 | `adim-witness` | Native binary on the Pi | LAN | Its own append-only store | A key that lets `adimd` append, never rewrite |
 
 Each agent gets its own Docker network created with `internal: true`, so it has no route out, and the proxy is its only other member. The proxy bridges to the internet, and agents cannot see each other.
@@ -95,7 +96,8 @@ adim/
 │   ├── checks/         # path policy, diff size, gitleaks, clean-room tests
 │   ├── proxy/          # tokens, budgets, call logging, scripted model
 │   ├── agent/          # tool loop and tools
-│   └── promote/        # commit with provenance trailers
+│   ├── promote/        # commit with provenance trailers
+│   └── ui/             # adim ui: local server and embedded web/ assets
 ├── catalog/            # default profiles (CUE)
 ├── images/             # Dockerfiles: broker, proxy, agent images per role
 ├── deploy/compose.yaml
@@ -205,6 +207,7 @@ These must hold at all times. Each gets an automated test in the milestone that 
 8. **Promotion is the only path from a sandbox to the target repo.** Only the PO API can trigger it. *Test: no other code path writes to the target repo.*
 9. **Expired or over-budget workers stop.** They are suspended within 10 seconds of the limit. *Test: a worker with a 1-minute limit is paused and its token revoked.*
 10. **Workers cannot reach each other.** No shared writable mounts, and each worker's network holds only itself and the proxy. *Test: a worker cannot connect to another worker.*
+11. **The GUI changes nothing about who decides.** It holds no credential of its own: only the local `adim ui` process uses the PO token, and the browser reaches it only with a per-session secret. It shows only views the broker renders. Agent-written text is always inserted as text, never as HTML. Every approval sends the exact hash it showed. *Test: requests without the session secret, or with a foreign Host or Origin header, are refused; a static check finds no `innerHTML`, `outerHTML`, `insertAdjacentHTML`, `document.write` or `eval` in `web/`; hostile fixture text (terminal escapes, bidi marks, `<script>`) comes back from the UI API unchanged, and the app inserts it only with `textContent`.*
 
 ## Milestones
 
@@ -293,6 +296,31 @@ Nine milestones, built in order. M0–M4 contain no AI at all, so the security m
 
 **Done when:** rewriting history locally, even with every hash recomputed, is still detected against the witness.
 
+### M9 — GUI foundation: start an engagement from the browser
+
+The GUI looks like a classic agent harness: pick a repo, write the idea, and the PM takes it from there. Dark blue (`#0b1630` background, `#13224a` panels) with light blue accents (`#7cc4ff`), as CSS variables; system fonts, monospace for the logo, diffs and hashes.
+
+- `adim ui [-listen 127.0.0.1:7301]` serves `internal/ui/web` (`go:embed`, plain HTML, CSS and JS modules, no build step) and reverse-proxies `/api/*` to `adimd`, adding the PO token.
+- It prints and opens `http://127.0.0.1:7301/#s=<secret>`; the app trades the secret for an HttpOnly, SameSite=Strict cookie. Any other Host than `127.0.0.1:<port>` or `localhost:<port>`, and any cross-origin Origin, is refused. A strict CSP allows only `'self'`: no inline script, fonts or CDNs.
+- `adimd` gains `GET /v1/repos` (the git repos under `ADIM_REPOS`, by name, read-only) and `GET /v1/audit?engagement=`.
+- Layout: a top bar with `adim` in small lowercase letters at the top left; a sidebar of engagements with their state and a "New" button; the selected engagement as a timeline; a composer at the bottom.
+- New engagement: pick a repo (and optionally a commit), write the idea in the composer (engagement new, then the brief), and the broker-rendered PM blast radius appears as a card whose "Start PM" approves exactly that hash.
+- Timeline: the engagement's audit entries as cards (brief, PM started, proposal, workers, checks), each labeled with who wrote it: you, the broker, or an agent (tainted). Polls every 2 seconds.
+
+**Done when:** from the browser alone, on the toy repo, you create an engagement from a one-line idea, start the PM and watch its proposal appear in the timeline. Invariant 11 has passing auth, Host and Origin tests and its static check.
+
+### M10 — GUI decisions: the whole loop in the browser
+
+- Proposal card: each worker's blast radius, the PM's rationale (labeled tainted), Approve (the exact hash) and Deny (a reason from the composer).
+- Running workers: live state, tokens against budget, time left, suspend and terminate; amendment cards with the old → new delta, Approve and Deny.
+- Review screen: checks with findings and failed-test output, denied attempts, per-file diffs (monospace, colored, inserted as text) and the PM's report, each claim marked cited, uncited or unresolved, and each citation linked to its timeline card.
+- Promote shows the checks hash, an override checkbox per failed overridable check, and a confirm step. Reject takes feedback from the composer and moves the timeline to iteration 2. Close.
+- `adimd` adds `GET /v1/events?engagement=` (server-sent events from the audit log); the UI replaces polling with it.
+- "Verify log" runs `adim audit verify`, against the witness when one is configured, and shows the result.
+- `make demo-ui` starts the scripted stack and `adim ui` for a scripted manual run. A headless-browser test would need a dependency (chromedp), so it is asked for, not assumed.
+
+**Done when:** the M7 scripted demo (`toy-fix`) runs entirely in the GUI: PM started, proposal approved, review with a cited report, reject, iteration 2, promote. Invariant 11's hostile-text test passes.
+
 ## Testing strategy
 
 Four layers of tests, and only the last one ever costs API tokens.
@@ -301,7 +329,7 @@ Four layers of tests, and only the last one ever costs API tokens.
 | --- | --- | --- |
 | Unit | Manifests, CUE validation, audit chain, state machine, tree diff | Every commit, no Docker needed |
 | Integration | Provisioning, networks, mounts, proxy, teardown against real Docker | `make integration`, behind a Go build tag |
-| Invariants | The ten security invariants, one test each | With integration, and they must never be skipped |
+| Invariants | The eleven security invariants, one test each | With integration, and they must never be skipped |
 | End to end | The demo engagement with the proxy in scripted mode | CI, no API key; a live run with real models before each milestone review |
 
 Every integration test ends with `adim audit verify` on the log it produced.
@@ -341,13 +369,12 @@ make build | make test | make lint | make integration
 
 ## Later
 
-Out of scope for M0–M8, in rough order of value:
+Out of scope for M0–M10, in rough order of value:
 
 - **OS-level telemetry** with eBPF (Tetragon or Falco) per container, and the said-versus-did view comparing transcripts with observed actions
 - **Signed approvals** using the PO's SSH key, so every approval is verifiable on its own
 - **Sigstore Rekor** as a public anchor next to the Pi witness
 - **PM context management:** prompt work and context wiping between iterations
-- **A web view** for the PO, after the CLI has proven the flows
 - **Multiple POs** with their own catalogs
 - **Adim AI:** the product direction, once the core is solid
 
@@ -358,3 +385,4 @@ Out of scope for M0–M8, in rough order of value:
 - [ ] Witness protocol: plain HTTPS with a signing key, or something simpler on the LAN
 - [ ] Whether `adimd` should run natively on Linux hosts once the container setup works
 - [ ] Repo visibility on GitHub: public from M0, or after M3
+- [ ] Whether `adim ui` should later become a desktop wrapper with a native folder picker
