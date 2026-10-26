@@ -22,7 +22,7 @@ func TestBrowserScriptedDemo(t *testing.T) {
 	if link == "" {
 		t.Skip("set ADIM_UI_URL to the link adim ui printed (see make demo-ui-check)")
 	}
-	actx, cancelA := chromedp.NewExecAllocator(context.Background(), chromedp.DefaultExecAllocatorOptions[:]...)
+	actx, cancelA := chromedp.NewExecAllocator(context.Background(), chromeOptions()...)
 	defer cancelA()
 	ctx, cancel := chromedp.NewContext(actx)
 	defer cancel()
@@ -66,7 +66,7 @@ func TestBrowserScriptedDemo(t *testing.T) {
 			sctx, c := context.WithTimeout(ctx, d)
 			err = chromedp.Do(sctx, chromedp.WaitVisible(css(sel)), chromedp.Click(css(sel)))
 			c()
-			if err == nil || !strings.Contains(err.Error(), "Could not find node") {
+			if !stale(err) {
 				break
 			}
 			time.Sleep(200 * time.Millisecond)
@@ -82,7 +82,14 @@ func TestBrowserScriptedDemo(t *testing.T) {
 	}
 	text := func(sel string) string {
 		t.Helper()
-		s, err := chromedp.Run(ctx, chromedp.Text(css(sel)))
+		var s string
+		var err error
+		for range 5 {
+			if s, err = chromedp.Run(ctx, chromedp.Text(css(sel))); !stale(err) {
+				break
+			}
+			time.Sleep(200 * time.Millisecond)
+		}
 		if err != nil {
 			t.Fatalf("read %s: %v", sel, err)
 		}

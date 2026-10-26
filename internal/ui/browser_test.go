@@ -160,6 +160,23 @@ func (s *stack) exitWorkers(t *testing.T, files map[string]string) {
 	})
 }
 
+// stale reports whether a query failed because the view re-rendered under
+// it, as it does when a new audit entry arrives.
+func stale(err error) bool {
+	return err != nil && (strings.Contains(err.Error(), "Could not find node") || strings.Contains(err.Error(), "No node with given id"))
+}
+
+// chromeOptions starts headless Chrome. CI runners do not allow the user
+// namespaces Chrome's sandbox needs; the page is this app, run there
+// without the sandbox.
+func chromeOptions() []chromedp.ExecAllocatorOption {
+	opts := append([]chromedp.ExecAllocatorOption{}, chromedp.DefaultExecAllocatorOptions[:]...)
+	if os.Getenv("CI") != "" {
+		opts = append(opts, chromedp.NoSandbox)
+	}
+	return opts
+}
+
 func coder(budget int) string {
 	return fmt.Sprintf(`engagement: eng-0001
 worker: coder-1
@@ -179,8 +196,7 @@ purpose: Fix the off-by-one in pagination
 // agent text along the way that must stay text.
 func TestBrowserLoop(t *testing.T) {
 	s := startStack(t)
-	opts := append(chromedp.DefaultExecAllocatorOptions[:], chromedp.Flag("headless", true))
-	actx, cancelA := chromedp.NewExecAllocator(context.Background(), opts...)
+	actx, cancelA := chromedp.NewExecAllocator(context.Background(), chromeOptions()...)
 	defer cancelA()
 	ctx, cancel := chromedp.NewContext(actx)
 	defer cancel()
@@ -230,7 +246,14 @@ func TestBrowserLoop(t *testing.T) {
 	}
 	textOf := func(sel string) string {
 		t.Helper()
-		s, err := chromedp.Run(ctx, chromedp.Text(chromedp.CSS(sel)))
+		var s string
+		var err error
+		for range 5 {
+			if s, err = chromedp.Run(ctx, chromedp.Text(chromedp.CSS(sel))); !stale(err) {
+				break
+			}
+			time.Sleep(100 * time.Millisecond)
+		}
 		if err != nil {
 			fail("read "+sel, err)
 		}
@@ -246,7 +269,7 @@ func TestBrowserLoop(t *testing.T) {
 			sctx, cancel := context.WithTimeout(ctx, 20*time.Second)
 			err = chromedp.Do(sctx, chromedp.WaitVisible(css(sel)), chromedp.Click(css(sel)))
 			cancel()
-			if err == nil || !strings.Contains(err.Error(), "Could not find node") {
+			if !stale(err) {
 				break
 			}
 			time.Sleep(100 * time.Millisecond)
