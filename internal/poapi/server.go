@@ -15,7 +15,9 @@ import (
 	"log/slog"
 	"net/http"
 	"os"
+	"strconv"
 	"strings"
+	"time"
 
 	"github.com/lawi22/adim/internal/audit"
 	"github.com/lawi22/adim/internal/engagement"
@@ -126,6 +128,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /v1/engagements/{id}/pm/approve", s.approvePM)
 	mux.HandleFunc("GET /v1/audit", s.auditLog)
 	mux.HandleFunc("GET /v1/repos", s.repos)
+	mux.HandleFunc("GET /v1/events", s.events)
 	return s.authenticate(mux)
 }
 
@@ -360,4 +363,71 @@ func (s *Server) auditOf(w http.ResponseWriter, id string) {
 	}
 	w.Header().Set("Content-Type", "application/x-ndjson")
 	_, _ = w.Write(buf.Bytes())
+}
+
+// Event stream timing.
+const (
+	eventPoll      = 500 * time.Millisecond
+	eventHeartbeat = 15 * time.Second
+)
+
+// events streams an engagement's audit entries as server-sent events,
+// from the one after Last-Event-ID (or ?after=), until the client goes
+// away. Only entries the chain verifies are sent.
+func (s *Server) events(w http.ResponseWriter, r *http.Request) {
+	id := r.URL.Query().Get("engagement")
+	if id == "" {
+		writeJSON(w, http.StatusBadRequest, ErrorResponse{Error: "events: pass ?engagement="})
+		return
+	}
+	after, _ := strconv.ParseUint(r.Header.Get("Last-Event-ID"), 10, 64)
+	if a, err := strconv.ParseUint(r.URL.Query().Get("after"), 10, 64); err == nil && a > after {
+		after = a
+	}
+	rc := http.NewResponseController(w)
+	_ = rc.SetWriteDeadline(time.Time{}) // a stream outlives the API's write timeout
+	h := w.Header()
+	h.Set("Content-Type", "text/event-stream")
+	h.Set("Cache-Control", "no-store")
+	w.WriteHeader(http.StatusOK)
+	_ = rc.Flush()
+	tick := time.NewTicker(eventPoll)
+	defer tick.Stop()
+	last := time.Now()
+	for {
+		var buf bytes.Buffer
+		_, err := audit.ReadFile(s.auditPath, func(e audit.Entry) error {
+			if e.Engagement != id || e.Seq <= after {
+				return nil
+			}
+			b, err := json.Marshal(e)
+			if err != nil {
+				return err
+			}
+			fmt.Fprintf(&buf, "id: %d\nevent: entry\ndata: %s\n\n", e.Seq, b)
+			after = e.Seq
+			return nil
+		})
+		if err != nil {
+			s.logger.Error("event stream", "engagement", id, "err", err)
+			return
+		}
+		if buf.Len() == 0 && time.Since(last) > eventHeartbeat {
+			buf.WriteString(": heartbeat\n\n")
+		}
+		if buf.Len() > 0 {
+			if _, err := w.Write(buf.Bytes()); err != nil {
+				return
+			}
+			if err := rc.Flush(); err != nil {
+				return
+			}
+			last = time.Now()
+		}
+		select {
+		case <-r.Context().Done():
+			return
+		case <-tick.C:
+		}
+	}
 }

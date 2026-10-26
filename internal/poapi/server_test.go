@@ -38,6 +38,7 @@ func TestAuthentication(t *testing.T) {
 		{"POST", "/v1/engagements/eng-0001/pm/approve"},
 		{"GET", "/v1/audit"},
 		{"GET", "/v1/repos"},
+		{"GET", "/v1/events?engagement=eng-0001"},
 		{"GET", "/nonexistent"},
 	}
 	for _, auth := range []string{"", "Bearer", "Bearer wrong", "Basic czNjcmV0", "bearer " + token, token} {

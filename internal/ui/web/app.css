@@ -101,3 +101,40 @@ h1 { font-size: 18px; margin: 0 0 4px; font-weight: 600; }
 .hint { color: var(--muted); font-size: 12px; }
 .error { color: var(--bad); margin: 8px 0; }
 .folded { color: var(--muted); font-size: 12px; margin: 0 0 10px 4px; }
+
+.tabs { display: flex; gap: 6px; align-items: center; margin: 0 0 14px; }
+.tabs .spacer { flex: 1; }
+.tab { background: transparent; border-color: transparent; color: var(--muted); }
+.tab.active { color: var(--accent); border-color: var(--accent-dim); background: var(--panel); }
+
+table.workers { width: 100%; border-collapse: collapse; margin-top: 6px; font-size: 13px; }
+table.workers th { text-align: left; color: var(--muted); font-weight: 500; padding: 4px 6px; border-bottom: 1px solid var(--line); }
+table.workers td { padding: 5px 6px; border-bottom: 1px solid var(--line); }
+table.workers button { padding: 2px 8px; font-size: 12px; margin-right: 4px; }
+
+.check { margin: 6px 0; }
+.check-status { font: 600 11px var(--mono); }
+.check-status.pass { color: var(--ok); }
+.check-status.fail { color: var(--bad); }
+.check-status.skipped { color: var(--muted); }
+.check ul, .card ul, .card ol { margin: 6px 0; padding-left: 20px; }
+
+.claim { margin: 8px 0; }
+.flag { font: 600 11px var(--mono); padding: 1px 6px; border-radius: 4px; }
+.flag.ok { color: var(--ok); border: 1px solid var(--ok); }
+.flag.bad { color: var(--bad); border: 1px solid var(--bad); }
+.cites { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 4px; }
+.cite { font: 11px var(--mono); padding: 1px 6px; background: var(--bg); color: var(--accent); }
+.cite.bad { color: var(--bad); border: 1px solid var(--bad); border-radius: 6px; }
+
+pre.diff div { white-space: pre-wrap; }
+pre.diff .add { color: var(--ok); background: rgba(111, 219, 160, 0.08); }
+pre.diff .del { color: var(--bad); background: rgba(255, 138, 138, 0.08); }
+pre.diff .hunk { color: var(--accent); }
+.file { margin-top: 10px; }
+
+.override { display: block; margin: 4px 0; }
+.card.flash { outline: 2px solid var(--accent); transition: outline 0.2s; }
+.badge.running { border-color: var(--ok); color: var(--ok); }
+.badge.suspended, .badge.pending { border-color: var(--warn); color: var(--warn); }
+.badge.exited, .badge.terminated { border-color: var(--line); color: var(--muted); }

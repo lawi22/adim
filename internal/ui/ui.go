@@ -9,6 +9,7 @@
 package ui
 
 import (
+	"context"
 	"crypto/rand"
 	"crypto/subtle"
 	"embed"
@@ -24,6 +25,9 @@ import (
 	"net/url"
 	"strings"
 	"time"
+
+	"github.com/lawi22/adim/internal/anchor"
+	"github.com/lawi22/adim/internal/audit"
 )
 
 //go:embed web
@@ -36,8 +40,16 @@ const cookieName = "adim_session"
 const csp = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; " +
 	"base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
 
+// Options configure what the UI's own checks use.
+type Options struct {
+	// WitnessURL, if set, is the witness "Verify log" checks against,
+	// with the witness's and adimd's public key files.
+	WitnessURL, WitnessKey, BrokerKey string
+}
+
 // Server is the local UI server.
 type Server struct {
+	opts   Options
 	adimd  *url.URL
 	token  string
 	secret string
@@ -58,7 +70,7 @@ func NewSecret() (string, error) {
 
 // New returns a server forwarding to adimd at adimdURL with token. port is
 // the port it listens on.
-func New(adimdURL, token, secret, port string, logger *slog.Logger) (*Server, error) {
+func New(adimdURL, token, secret, port string, logger *slog.Logger, opts Options) (*Server, error) {
 	u, err := url.Parse(adimdURL)
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
 		return nil, fmt.Errorf("adimd address %q is not an http(s) URL", adimdURL)
@@ -73,7 +85,7 @@ func New(adimdURL, token, secret, port string, logger *slog.Logger) (*Server, er
 	if err != nil {
 		return nil, err
 	}
-	s := &Server{adimd: u, token: token, secret: secret, port: port, log: logger, static: http.FileServerFS(sub)}
+	s := &Server{opts: opts, adimd: u, token: token, secret: secret, port: port, log: logger, static: http.FileServerFS(sub)}
 	s.proxy = &httputil.ReverseProxy{
 		Rewrite: func(r *httputil.ProxyRequest) {
 			r.SetURL(s.adimd)
@@ -119,6 +131,16 @@ func (s *Server) Handler() http.Handler {
 		switch {
 		case r.URL.Path == "/session":
 			s.session(w, r)
+		case r.URL.Path == "/local/verify":
+			if !s.authed(r) {
+				writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "no session"})
+				return
+			}
+			if r.Method != http.MethodPost || !strings.HasPrefix(r.Header.Get("Content-Type"), "application/json") {
+				writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "POST JSON"})
+				return
+			}
+			writeJSON(w, http.StatusOK, s.verify(r.Context()))
 		case strings.HasPrefix(r.URL.Path, "/api/"):
 			if !s.authed(r) {
 				writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "no session; open the link adim ui printed"})
@@ -200,4 +222,70 @@ func Listen(addr string) (net.Listener, string, error) {
 	}
 	_, port, _ = net.SplitHostPort(ln.Addr().String())
 	return ln, port, nil
+}
+
+// VerifyResult is what "Verify log" shows.
+type VerifyResult struct {
+	OK      bool   `json:"ok"`
+	Error   string `json:"error,omitempty"`
+	Entries uint64 `json:"entries"`
+	Head    string `json:"head"`
+	Witness *struct {
+		URL        string `json:"url"`
+		Anchors    int    `json:"anchors"`
+		LastSeq    uint64 `json:"last_seq"`
+		LastReason string `json:"last_reason"`
+	} `json:"witness,omitempty"`
+}
+
+// verify checks the audit log in this process, as `adim audit verify`
+// does: the browser is told the result, it never does the checking.
+func (s *Server) verify(ctx context.Context) VerifyResult {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, s.adimd.JoinPath("/v1/audit").String(), nil)
+	if err != nil {
+		return VerifyResult{Error: err.Error()}
+	}
+	req.Header.Set("Authorization", "Bearer "+s.token)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return VerifyResult{Error: "adimd is not reachable"}
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusOK {
+		return VerifyResult{Error: "adimd: " + resp.Status}
+	}
+	if s.opts.WitnessURL == "" {
+		head, err := audit.Verify(resp.Body, nil)
+		if err != nil {
+			return VerifyResult{Error: err.Error()}
+		}
+		return VerifyResult{OK: true, Entries: head.Seq, Head: head.Hash}
+	}
+	wpub, err := anchor.LoadPublic(s.opts.WitnessKey)
+	if err != nil {
+		return VerifyResult{Error: "witness key: " + err.Error()}
+	}
+	bpub, err := anchor.LoadPublic(s.opts.BrokerKey)
+	if err != nil {
+		return VerifyResult{Error: "broker key: " + err.Error()}
+	}
+	rs, err := anchor.NewClient(s.opts.WitnessURL, wpub).Receipts(ctx)
+	if err != nil {
+		return VerifyResult{Error: err.Error()}
+	}
+	rep, err := anchor.Check(resp.Body, rs, wpub, bpub)
+	if err != nil {
+		return VerifyResult{Error: err.Error()}
+	}
+	out := VerifyResult{OK: true, Entries: rep.Head.Seq, Head: rep.Head.Hash}
+	out.Witness = &struct {
+		URL        string `json:"url"`
+		Anchors    int    `json:"anchors"`
+		LastSeq    uint64 `json:"last_seq"`
+		LastReason string `json:"last_reason"`
+	}{URL: s.opts.WitnessURL, Anchors: rep.Anchors}
+	if rep.Last != nil {
+		out.Witness.LastSeq, out.Witness.LastReason = rep.Last.Seq, rep.Last.Reason
+	}
+	return out
 }

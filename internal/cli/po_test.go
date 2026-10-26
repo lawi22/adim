@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"bufio"
 	"context"
 	"io"
 	"log/slog"
@@ -420,5 +421,47 @@ func TestReposAndAuditFilter(t *testing.T) {
 	lines := strings.Split(strings.TrimSpace(string(b)), "\n")
 	if len(lines) != 2 || strings.Contains(string(b), `"eng-0001"`) || !strings.Contains(lines[1], "brief.set") {
 		t.Errorf("filtered audit:\n%s", b)
+	}
+}
+
+// TestEventStream: GET /v1/events streams an engagement's entries as
+// server-sent events and resumes after Last-Event-ID.
+func TestEventStream(t *testing.T) {
+	h := newHarness(t)
+	h.must("", "engagement", "new", "-repo", "toy")
+	h.must("", "engagement", "new", "-repo", "toy")
+	h.must("", "brief", "eng-0001", "First")
+	token, _ := os.ReadFile(filepath.Join(h.env["ADIM_HOME"], "token"))
+	read := func(lastID string, want int) []string {
+		t.Helper()
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		req, _ := http.NewRequestWithContext(ctx, "GET", h.env["ADIM_ADDR"]+"/v1/events?engagement=eng-0001", nil)
+		req.Header.Set("Authorization", "Bearer "+strings.TrimSpace(string(token)))
+		if lastID != "" {
+			req.Header.Set("Last-Event-ID", lastID)
+		}
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = resp.Body.Close() }()
+		if ct := resp.Header.Get("Content-Type"); ct != "text/event-stream" {
+			t.Fatalf("content type %q", ct)
+		}
+		var ids []string
+		sc := bufio.NewScanner(resp.Body)
+		for len(ids) < want && sc.Scan() {
+			if id, ok := strings.CutPrefix(sc.Text(), "id: "); ok {
+				ids = append(ids, id)
+			}
+		}
+		return ids
+	}
+	if ids := read("", 2); strings.Join(ids, ",") != "1,3" {
+		t.Errorf("event ids = %v, want 1,3 (eng-0002's entry is #2)", ids)
+	}
+	if ids := read("1", 1); strings.Join(ids, ",") != "3" {
+		t.Errorf("after Last-Event-ID 1: %v, want 3", ids)
 	}
 }

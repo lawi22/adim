@@ -39,3 +39,8 @@ a fresh stack.
 `make witness` runs adim-witness on this machine (standing in for the
 Pi); add deploy/compose.witness.yaml to the stack to anchor the audit log
 to it, and check with `adim audit verify -witness http://127.0.0.1:7400`.
+
+`adim ui` serves the GUI (internal/ui/web: plain JS modules, no build;
+build every node with dom.js `el`, never from markup). `make browser`
+runs it in headless Chrome against an in-process adimd; `make
+demo-ui-check` clicks the scripted M7 demo through it on a fresh stack.

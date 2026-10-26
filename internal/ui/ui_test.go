@@ -37,7 +37,7 @@ func newServer(t *testing.T) (*Server, *upstream) {
 		_, _ = io.WriteString(w, hostile)
 	}))
 	t.Cleanup(adimd.Close)
-	s, err := New(adimd.URL, token, secret, port, nil)
+	s, err := New(adimd.URL, token, secret, port, nil, Options{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -160,7 +160,8 @@ func TestProxy(t *testing.T) {
 // TestInvariant11Static: the app never turns a string into markup, runs
 // none inline, and loads nothing from elsewhere.
 func TestInvariant11Static(t *testing.T) {
-	forbidden := regexp.MustCompile(`innerHTML|outerHTML|insertAdjacentHTML|document\.write|\beval\s*\(|new\s+Function|setAttribute\(\s*["']on|\.src\s*=|https?://`)
+	// Every DOM API that parses a string as markup, or runs one as code.
+	forbidden := regexp.MustCompile(`innerHTML|outerHTML|insertAdjacentHTML|document\.write|createContextualFragment|DOMParser|parseFromString|setHTML|srcdoc|\beval\s*\(|new\s+Function|setAttribute\(\s*["']on|\.src\s*=|https?://`)
 	inlineHandler := regexp.MustCompile(`(?i)\son[a-z]+\s*=`)
 	inlineScript := regexp.MustCompile(`(?i)<script(?:\s[^>]*)?>[^<]+</script>|<script(?:\s(?:[^s>]|s[^r>])*)?>`)
 	n := 0

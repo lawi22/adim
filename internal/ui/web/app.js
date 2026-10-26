@@ -1,104 +1,21 @@
 // adim ui: the PO's GUI. It shows only what adimd renders, inserts every
 // string as text, and every approval sends the exact hash it showed.
-import { el, text } from "./dom.js";
+import { el, nodes, text } from "./dom.js";
 import { api, auditOf, startSession } from "./api.js";
+import { timeline } from "./timeline.js";
+import { action, button, workers } from "./actions.js";
+import { review } from "./review.js";
 
 const $ = (id) => document.getElementById(id);
-const state = { selected: null, engagements: [], snapshot: "", busy: false };
-
-// --- who wrote what -------------------------------------------------------
-
-// who labels an audit entry's author. Agents' words are tainted.
-function who(e) {
-  const d = e.data || {};
-  if (e.actor === "po") return { label: "you", cls: "you" };
-  if (e.actor.startsWith("pm:")) return { label: "PM agent · tainted", cls: "tainted" };
-  if (e.actor.startsWith("worker:")) return { label: "worker · tainted", cls: "tainted" };
-  if (e.event === "access.denied" && d.reported_by === "agent") return { label: "agent report · tainted", cls: "tainted" };
-  return { label: e.actor, cls: "" };
-}
-
-const titles = {
-  "engagement.created": "Engagement created",
-  "brief.set": "Brief",
-  "pm.approved": "PM approved",
-  "proposal.submitted": "Proposal",
-  "manifest.approved": "Proposal approved",
-  "manifest.denied": "Proposal denied",
-  "worker.provisioned": "Started",
-  "worker.terminated": "Stopped",
-  "worker.suspended": "Suspended",
-  "worker.resumed": "Resumed",
-  "engagement.started": "Workers running",
-  "engagement.in_review": "In review",
-  "inputs.snapshot": "Inputs handed over",
-  "access.denied": "Denied",
-  "check.result": "Check",
-  "report.submitted": "PM report",
-  "amendment.submitted": "Amendment",
-  "amendment.approved": "Amendment approved",
-  "amendment.denied": "Amendment denied",
-  "iteration.rejected": "Rejected",
-  "engagement.promoted": "Promoted",
-  "engagement.closed": "Closed",
+const state = {
+  selected: null, // null, "new" or an engagement id
+  tab: "timeline",
+  engagements: [],
+  snapshot: "",
+  busy: false,
+  overrides: new Set(),
+  events: null,
 };
-
-// body renders the parts of an entry worth reading, as text.
-function body(e) {
-  const d = e.data || {};
-  const line = (label, v) => (v === undefined || v === null || v === "" ? null : el("div", {}, el("span", { class: "field" }, label + ": "), String(v)));
-  switch (e.event) {
-    case "engagement.created": return [line("repo", d.repo), line("commit", (d.commit || "").slice(0, 12))];
-    case "brief.set": return el("div", { class: "body" }, d.brief);
-    case "pm.approved": return [line("model", d.model), line("budget", d.token_budget), line("time", d.ttl_minutes + " min")];
-    case "proposal.submitted":
-      return [
-        line("workers", (d.workers || []).join(", ")),
-        d.rationale ? el("div", { class: "body tainted-text" }, d.rationale) : null,
-        line("proposal sha256", d.manifests_sha256),
-      ];
-    case "manifest.denied": return line("reason", d.reason);
-    case "worker.provisioned": return [line("worker", d.worker), line("role", d.role), line("model", d.model), line("budget", d.token_budget)];
-    case "worker.terminated": return [line("worker", d.worker), line("reason", d.reason), line("exit", d.exit_code)];
-    case "worker.suspended": case "worker.resumed": return [line("worker", d.worker), line("reason", d.reason)];
-    case "access.denied":
-      return [line("worker", d.worker), line("what", [d.tool, d.resource].filter(Boolean).join(" ")), el("div", { class: d.reported_by === "agent" ? "body tainted-text" : "body" }, d.reason)];
-    case "check.result":
-      return el("div", {}, el("span", { class: d.status === "pass" ? "pass" : d.status === "fail" ? "fail" : "" }, (d.status || "").toUpperCase() + " "), d.check, d.summary ? " — " + d.summary : "");
-    case "report.submitted": return line("claims", `${d.claims} (${d.uncited} uncited, ${d.unresolved} unresolved)`);
-    case "iteration.rejected": return el("div", { class: "body" }, d.feedback);
-    case "engagement.promoted": return [line("branch", d.branch), line("commit", (d.commit || "").slice(0, 12))];
-    default: {
-      const s = JSON.stringify(d);
-      return s && s !== "{}" ? el("pre", {}, s) : null;
-    }
-  }
-}
-
-function card(e) {
-  const w = who(e);
-  return el("div", { class: "card" },
-    el("div", { class: "head" },
-      el("span", {}, el("span", { class: "title" }, titles[e.event] || e.event), " ", el("span", { class: "who " + w.cls }, w.label)),
-      el("span", { class: "when" }, "#" + e.seq + " · " + new Date(e.ts).toLocaleTimeString())),
-    body(e));
-}
-
-// timeline folds runs of model calls into one line.
-function timeline(entries) {
-  const out = [];
-  let calls = 0;
-  const flush = () => { if (calls) out.push(el("div", { class: "folded" }, calls + " model call" + (calls > 1 ? "s" : ""))); calls = 0; };
-  for (const e of entries) {
-    if (e.event === "model.call") { calls++; continue; }
-    flush();
-    out.push(card(e));
-  }
-  flush();
-  return out;
-}
-
-// --- views ----------------------------------------------------------------
 
 function setStatus(msg, bad) {
   const s = $("status");
@@ -106,20 +23,31 @@ function setStatus(msg, bad) {
   s.className = "status" + (bad ? " bad" : "");
 }
 
-function composer(placeholder, label, onSend) {
+// ctx is what the cards need from the app.
+const ctx = {
+  refresh: () => refresh(true),
+  error: (err) => setStatus(err.message, true),
+  tab: (t) => { state.tab = t; return refresh(true); },
+  jump: (seq) => jump(seq),
+  overrides: state.overrides,
+};
+
+function composer(mode) {
   const form = $("composer");
   const ta = $("composer-text");
-  form.className = onSend ? "composer" : "composer hidden";
-  ta.placeholder = placeholder || "";
-  text($("composer-send"), label || "Send");
+  form.className = mode ? "composer" : "composer hidden";
+  if (!mode) return;
+  ta.placeholder = mode.placeholder;
+  text($("composer-send"), mode.label);
   form.onsubmit = async (ev) => {
     ev.preventDefault();
     const v = ta.value.trim();
-    if (!v || !onSend || state.busy) return;
+    if (!v || state.busy) return;
     state.busy = true;
     try {
-      await onSend(v);
+      await mode.send(v);
       ta.value = "";
+      await refresh(true);
     } catch (err) {
       setStatus(err.message, true);
     } finally {
@@ -129,119 +57,140 @@ function composer(placeholder, label, onSend) {
 }
 
 function renderSidebar() {
-  const ul = $("engagements");
-  ul.replaceChildren(...state.engagements.map((e) =>
+  $("engagements").replaceChildren(...state.engagements.map((e) =>
     el("li", { class: e.id === state.selected ? "selected" : "", on: { click: () => select(e.id) } },
       el("span", { class: "id" }, e.id),
       el("span", { class: "sub" }, e.repo, el("span", { class: "badge " + e.state }, e.state)))));
 }
 
 async function renderNew() {
-  state.snapshot = "new";
   const repos = await api("GET", "/v1/repos");
   const repo = el("select", { id: "repo" }, repos.length ? repos.map((r) => el("option", { value: r }, r)) : el("option", { value: "" }, "no git repos under ADIM_REPOS"));
   const commit = el("input", { placeholder: "HEAD", id: "commit" });
-  $("view").replaceChildren(
+  $("view").replaceChildren(...nodes(
     el("h1", {}, "New engagement"),
     el("div", { class: "meta" }, "Pick a repo, then describe what you want done. A PM agent will plan it and ask you before anything runs."),
     el("div", { class: "card" },
-      el("div", { class: "row" }, el("span", { class: "field" }, "repo"), repo, el("span", { class: "field" }, "commit"), commit)));
-  composer("Describe what you want done…", "Create", async (brief) => {
-    if (!repo.value) throw new Error("pick a repo");
-    const e = await api("POST", "/v1/engagements", { repo: repo.value, commit: commit.value.trim() });
-    await api("PUT", `/v1/engagements/${e.id}/brief`, { brief });
-    await refreshList();
-    await select(e.id);
+      el("div", { class: "row" }, el("span", { class: "field" }, "repo"), repo, el("span", { class: "field" }, "commit"), commit))));
+  composer({
+    placeholder: "Describe what you want done…", label: "Create",
+    send: async (brief) => {
+      if (!repo.value) throw new Error("pick a repo");
+      const e = await api("POST", "/v1/engagements", { repo: repo.value, commit: commit.value.trim() });
+      await api("PUT", `/v1/engagements/${e.id}/brief`, { brief });
+      await select(e.id);
+    },
   });
 }
 
-// actionCard is what the engagement waits on from the PO, if M9 handles it.
-async function actionCard(e) {
-  if (e.state === "draft" && e.brief && !(e.pm && ["pending", "running", "suspended"].includes(e.pm.state))) {
-    const v = await api("GET", `/v1/engagements/${e.id}/pm`);
-    const start = el("button", { class: "primary", type: "button" }, "Start PM");
-    start.addEventListener("click", async () => {
-      start.disabled = true;
-      try {
-        await api("POST", `/v1/engagements/${e.id}/pm/approve`, { manifest_sha256: v.manifest_sha256 });
-        await refresh();
-      } catch (err) {
-        setStatus(err.message, true);
-        start.disabled = false;
-      }
-    });
-    return el("div", { class: "card action" },
-      el("div", { class: "head" }, el("span", { class: "title" }, "Start the PM"), el("span", { class: "who" }, "rendered by the broker")),
-      el("div", { class: "hint" }, "The PM reads the brief and the code, proposes workers, follows them through review and reports. It cannot write code, and everything it proposes still needs you."),
-      el("pre", {}, v.blast_radius),
-      el("div", { class: "row" }, start, el("span", { class: "hint mono" }, "approves manifest " + v.manifest_sha256.slice(0, 16) + "…")));
+function tabs(e) {
+  const tab = (name, label, enabled) => el("button", {
+    class: "tab" + (state.tab === name ? " active" : ""), type: "button", disabled: !enabled, id: "tab-" + name,
+    on: { click: () => { state.tab = name; refresh(true); } },
+  }, label);
+  const verifyBtn = button("Verify log", "", verify, ctx);
+  verifyBtn.id = "verify";
+  let closeBtn = null;
+  if (e.state !== "closed") {
+    closeBtn = button("Close", "", async () => {
+      if (!window.confirm(`Close ${e.id}? Every container stops and the sandboxes are archived.`)) return;
+      await api("POST", `/v1/engagements/${e.id}/close`);
+    }, ctx);
+    closeBtn.id = "close";
   }
-  if (e.state === "proposed") {
-    return el("div", { class: "card action" },
-      el("div", { class: "title" }, "The proposal is waiting for your decision"),
-      el("div", { class: "hint" }, "Review and approve it with `adim approve " + e.id + "` (approving in the GUI comes in M10)."));
-  }
-  if (e.state === "in_review") {
-    return el("div", { class: "card action" },
-      el("div", { class: "title" }, "Ready for review"),
-      el("div", { class: "hint" }, "Run `adim review " + e.id + "`, then promote or reject (in the GUI in M10)."));
-  }
-  return null;
+  return el("div", { class: "tabs" },
+    tab("timeline", "Timeline", true),
+    tab("review", "Review", Boolean(e.review)),
+    el("span", { class: "spacer" }),
+    verifyBtn, closeBtn);
 }
 
-async function renderEngagement(id) {
+async function verify() {
+  const resp = await fetch("/local/verify", { method: "POST", credentials: "same-origin", headers: { "Content-Type": "application/json" }, body: "{}" });
+  const r = await resp.json();
+  if (!r.ok) throw new Error("audit log check failed: " + (r.error || resp.status));
+  let msg = `audit log OK: ${r.entries} entries`;
+  if (r.witness) msg += `; consistent with ${r.witness.anchors} witness anchor(s), last at #${r.witness.last_seq}`;
+  setStatus(msg);
+  state.verified = msg;
+}
+
+async function renderEngagement(id, force) {
   const [e, entries] = await Promise.all([api("GET", `/v1/engagements/${id}`), auditOf(id)]);
-  const snap = JSON.stringify([e, entries.length]);
-  if (snap === state.snapshot) return;
+  if (state.tab === "review" && !e.review) state.tab = "timeline";
+  const reviewed = state.tab === "review" ? await review(e, ctx) : null;
+  const snap = JSON.stringify([state.tab, e, entries.length, reviewed && reviewed.key]);
+  if (snap === state.snapshot && !force) return;
   state.snapshot = snap;
-  const action = await actionCard(e);
-  $("view").replaceChildren(
+  const act = await action(e, ctx);
+  $("view").replaceChildren(...nodes(
     el("h1", { class: "mono" }, e.id),
     el("div", { class: "meta" },
-      el("span", { class: "badge " + e.state }, e.state),
+      el("span", { class: "badge " + e.state, id: "state" }, e.state),
       el("span", {}, e.repo + " @ " + e.commit.slice(0, 12)),
-      e.iteration ? el("span", {}, "iteration " + e.iteration) : null,
-      e.pm ? el("span", {}, "PM " + e.pm.state) : null),
-    action,
-    timeline(entries));
+      e.iteration ? el("span", { id: "iteration" }, "iteration " + e.iteration) : null,
+      e.promotion ? el("span", { class: "mono", id: "promoted" }, "promoted to " + e.promotion.branch) : null),
+    tabs(e),
+    state.tab === "review" ? reviewed.nodes : [act.card, workers(e, ctx), timeline(entries)]));
   if (e.state === "draft" && !e.brief) {
-    composer("Write the brief…", "Set brief", async (brief) => {
-      await api("PUT", `/v1/engagements/${id}/brief`, { brief });
-      await refresh();
-    });
+    composer({ placeholder: "Write the brief…", label: "Set brief", send: (brief) => api("PUT", `/v1/engagements/${id}/brief`, { brief }) });
   } else {
-    composer(null);
+    composer(act.compose || null);
   }
 }
 
-// --- navigation and polling -----------------------------------------------
+// jump shows a timeline card, from a citation in the PM's report.
+async function jump(seq) {
+  state.tab = "timeline";
+  await refresh(true);
+  const card = document.getElementById("seq-" + seq);
+  if (!card) return;
+  card.scrollIntoView({ block: "center" });
+  card.classList.add("flash");
+  setTimeout(() => card.classList.remove("flash"), 1600);
+}
+
+// --- navigation and live updates ------------------------------------------
+
+function follow(id) {
+  if (state.events) state.events.close();
+  state.events = null;
+  if (!id || id === "new") return;
+  const es = new EventSource("/api/v1/events?engagement=" + encodeURIComponent(id));
+  let pending = null;
+  es.addEventListener("entry", () => {
+    clearTimeout(pending);
+    pending = setTimeout(() => refresh(false), 150);
+  });
+  state.events = es;
+}
 
 async function select(id) {
   state.selected = id;
+  state.tab = "timeline";
   state.snapshot = "";
-  renderSidebar();
-  await refresh();
+  state.overrides.clear();
+  follow(id);
+  await refresh(true);
 }
 
-async function refreshList() {
-  state.engagements = (await api("GET", "/v1/engagements")) || [];
-  state.engagements.sort((a, b) => (a.id < b.id ? 1 : -1));
-  renderSidebar();
-}
-
-async function refresh() {
+async function refresh(force) {
   try {
-    await refreshList();
+    state.engagements = ((await api("GET", "/v1/engagements")) || []).sort((a, b) => (a.id < b.id ? 1 : -1));
+    renderSidebar();
     if (state.selected === "new") {
-      if (state.snapshot !== "new") await renderNew();
+      if (state.snapshot !== "new") {
+        state.snapshot = "new";
+        await renderNew();
+      }
     } else if (state.selected) {
-      await renderEngagement(state.selected);
-    } else {
-      state.snapshot = "";
+      await renderEngagement(state.selected, force);
+    } else if (state.snapshot !== "empty") {
+      state.snapshot = "empty";
       $("view").replaceChildren(el("div", { class: "hint" }, "Pick an engagement, or start a new one."));
       composer(null);
     }
-    setStatus("connected to adimd");
+    if (!$("status").classList.contains("bad") && !state.verified) setStatus("connected to adimd");
   } catch (err) {
     setStatus(err.status === 401 ? "no session: open the link adim ui printed" : err.message, true);
   }
@@ -249,14 +198,18 @@ async function refresh() {
 
 async function main() {
   $("new").addEventListener("click", () => select("new"));
+  // Clicking the status line dismisses an error or a check result.
+  $("status").addEventListener("click", () => { state.verified = null; setStatus("connected to adimd"); });
   try {
     await startSession();
   } catch (err) {
     setStatus(err.message, true);
     return;
   }
-  await refresh();
-  setInterval(() => { if (!state.busy) refresh(); }, 2000);
+  await refresh(true);
+  // The event stream drives the selected engagement; this keeps the list
+  // and the clocks fresh.
+  setInterval(() => { if (!state.busy) refresh(false); }, 5000);
 }
 
 main();

@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net/http"
 	"os/signal"
+	"path/filepath"
 	"syscall"
 	"time"
 
@@ -17,6 +18,7 @@ import (
 func uiCmd(args []string, rio IO) error {
 	fs := newFlags("ui", rio)
 	listen := fs.String("listen", "127.0.0.1:7301", "listen `address` (loopback only)")
+	witness := fs.String("witness", rio.Getenv("ADIM_WITNESS_URL"), "witness `URL` for \"Verify log\" (default $ADIM_WITNESS_URL)")
 	pos, err := parseArgs(fs, args)
 	if err != nil || len(pos) != 0 {
 		return errUsage
@@ -38,7 +40,16 @@ func uiCmd(args []string, rio IO) error {
 		_ = ln.Close()
 		return err
 	}
-	srv, err := ui.New(addr, token, secret, port, slog.New(slog.NewTextHandler(rio.Err, nil)))
+	home, err := adimHome(rio)
+	if err != nil {
+		_ = ln.Close()
+		return err
+	}
+	srv, err := ui.New(addr, token, secret, port, slog.New(slog.NewTextHandler(rio.Err, nil)), ui.Options{
+		WitnessURL: *witness,
+		WitnessKey: filepath.Join(home, "witness_ed25519.pub"),
+		BrokerKey:  filepath.Join(home, "anchor_ed25519.pub"),
+	})
 	if err != nil {
 		_ = ln.Close()
 		return err

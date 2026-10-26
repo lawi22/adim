@@ -20,7 +20,7 @@ const usage = `usage:
   adim engagement list
   adim engagement show <engagement>
   adim brief <engagement> <text...> | -f <file>
-  adim ui [-listen 127.0.0.1:7301]          (the GUI, in your browser)
+  adim ui [-listen 127.0.0.1:7301] [-witness <url>]  (the GUI, in your browser)
   adim pm start <engagement> [-yes]         (an agent PM proposes, monitors and reports)
   adim propose <engagement> [-rationale <text>] <manifest.yaml>...
   adim approve <engagement> [-yes]          (the proposal, or a pending amendment)

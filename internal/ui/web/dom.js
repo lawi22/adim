@@ -30,3 +30,17 @@ function append(node, children) {
 export function text(node, s) {
   node.textContent = String(s);
 }
+
+// nodes flattens arrays and drops empty values, for replaceChildren,
+// which takes nodes and strings only. Strings become text nodes.
+export function nodes(...children) {
+  const out = [];
+  const add = (c) => {
+    if (c === undefined || c === null || c === false) return;
+    if (Array.isArray(c)) c.forEach(add);
+    else if (c instanceof Node) out.push(c);
+    else out.push(document.createTextNode(String(c)));
+  };
+  children.forEach(add);
+  return out;
+}

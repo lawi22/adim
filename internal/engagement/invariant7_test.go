@@ -39,6 +39,8 @@ var poRoutes = []struct{ method, path string }{
 	// GET /v1/audit is also a PM call; on pm.sock it returns only this
 	// engagement's entries (see TestPMFlow).
 	{"POST", "/v1/audit"},
+	{"GET", "/v1/repos"},
+	{"GET", "/v1/events"},
 	// The proxy's calls, and anything else.
 	{"POST", "/v1/authorize"},
 	{"POST", "/v1/record"},

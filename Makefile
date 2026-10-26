@@ -4,7 +4,7 @@ VERSION  ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev
 COMMIT   ?= $(shell git rev-parse --short HEAD 2>/dev/null || echo unknown)
 LDFLAGS  := -s -w -X $(PKG).Version=$(VERSION) -X $(PKG).Commit=$(COMMIT)
 
-.PHONY: build build-linux-arm64 smoke-linux-arm64 test lint images integration demo-repo demo demo-pm witness clean
+.PHONY: build build-linux-arm64 smoke-linux-arm64 test lint images integration demo-repo demo demo-pm demo-ui demo-ui-check witness browser clean
 
 # The pinned secret scanner; keep in step with checks.DefaultGitleaksImage.
 GITLEAKS_IMAGE := ghcr.io/gitleaks/gitleaks:v8.30.1
@@ -92,6 +92,25 @@ demo-pm: build images
 	@test -n "$(ADIM_REPOS)" || { echo "set ADIM_REPOS"; exit 1; }
 	ADIM_SCRIPTS=toy-fix docker compose -f deploy/compose.yaml -f deploy/compose.scripted.yaml up -d --build
 	ADIM=bin/adim ADIM_REPOS="$(ADIM_REPOS)" sh examples/demo-pm.sh
+
+# The GUI in headless Chrome against an in-process adimd (needs Chrome).
+browser:
+	go test -tags browser -count=1 -run TestBrowserLoop ./internal/ui/
+
+# The scripted stack with the GUI: open the link adim ui prints and run
+# the M7 demo by hand. Start from a fresh stack (down -v): the scripted
+# PM proposes for eng-0001.
+demo-ui: build images
+	@test -n "$(ADIM_REPOS)" || { echo "set ADIM_REPOS"; exit 1; }
+	ADIM_SCRIPTS=toy-fix docker compose -f deploy/compose.yaml -f deploy/compose.scripted.yaml up -d --build
+	bin/adim ui
+
+# The same demo, clicked through by headless Chrome.
+demo-ui-check: build images
+	@test -n "$(ADIM_REPOS)" || { echo "set ADIM_REPOS"; exit 1; }
+	@! docker volume inspect adim-state >/dev/null 2>&1 || { echo "adim-state exists: the scripted demo needs a fresh stack (docker compose -f deploy/compose.yaml down -v, if you mean it)"; exit 1; }
+	ADIM_SCRIPTS=toy-fix docker compose -f deploy/compose.yaml -f deploy/compose.scripted.yaml up -d --build
+	sh examples/demo-ui-check.sh
 
 # A witness on this machine, standing in for the Pi: anchors go to
 # $(ADIM_WITNESS_STORE). Copy its witness_ed25519.pub into ADIM_HOME.
