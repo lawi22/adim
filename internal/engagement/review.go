@@ -55,15 +55,47 @@ type testCommand struct {
 	cmd   []string
 }
 
+// checkRun is one engagement's checks in the background.
+type checkRun struct {
+	cancel context.CancelFunc
+	done   chan struct{} // closed once its check containers are gone
+}
+
+// stopChecks cancels an engagement's checks and returns a channel closed
+// once they have stopped, or nil if none run. Called with s.mu held; wait
+// on the channel only after releasing it, as the checks need it to end.
+func (s *Service) stopChecks(id string) <-chan struct{} {
+	r := s.checking[id]
+	if r == nil {
+		return nil
+	}
+	r.cancel()
+	delete(s.checking, id)
+	return r.done
+}
+
+// waitChecks waits, within reason, for checks stopped by stopChecks.
+func waitChecks(done <-chan struct{}) {
+	if done == nil {
+		return
+	}
+	select {
+	case <-done:
+	case <-time.After(time.Minute):
+	}
+}
+
 // startChecks runs the checks of an iteration in the background. Called
 // with s.mu held, or before the service is shared.
 func (s *Service) startChecks(id string, iteration int) {
-	if cancel := s.checking[id]; cancel != nil {
-		cancel()
+	if r := s.checking[id]; r != nil {
+		r.cancel()
 	}
 	ctx, cancel := context.WithCancel(s.bg)
-	s.checking[id] = cancel
+	run := &checkRun{cancel: cancel, done: make(chan struct{})}
+	s.checking[id] = run
 	s.wg.Go(func() {
+		defer close(run.done)
 		defer cancel()
 		rec, err := s.runChecks(ctx, id, iteration)
 		if err := s.finishChecks(ctx, id, iteration, rec, err); err != nil {
@@ -493,6 +525,10 @@ type PromoteRequest struct {
 // with its provenance, then closes the engagement. It is reachable only
 // from the PO API.
 func (s *Service) Promote(ctx context.Context, id string, req PromoteRequest) (*Engagement, error) {
+	// Deferred calls run last-in first-out: the lock is released before
+	// the wait for stopped checks.
+	var done <-chan struct{}
+	defer func() { waitChecks(done) }()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	e, err := s.store.load(id)
@@ -547,6 +583,7 @@ func (s *Service) Promote(ctx context.Context, id string, req PromoteRequest) (*
 	if err := s.store.save(e); err != nil {
 		return nil, err
 	}
+	done = s.stopChecks(id)
 	return e, s.teardown(ctx, e, audit.ActorBroker, "promoted")
 }
 

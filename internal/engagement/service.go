@@ -86,8 +86,8 @@ type Service struct {
 	mu sync.Mutex
 	// tokens maps a proxy token's SHA-256 to its worker.
 	tokens map[string]workerRef
-	// checking holds the cancel func of each engagement's running checks.
-	checking map[string]context.CancelFunc
+	// checking holds each engagement's running checks.
+	checking map[string]*checkRun
 	// pmServers serve each engagement's PM socket.
 	pmServers map[string]*http.Server
 
@@ -145,7 +145,7 @@ func New(cfg Config) (*Service, error) {
 		store:     store{dir: cfg.StateDir},
 		layout:    sandbox.Layout{Root: cfg.StateDir},
 		tokens:    map[string]workerRef{},
-		checking:  map[string]context.CancelFunc{},
+		checking:  map[string]*checkRun{},
 		pmServers: map[string]*http.Server{},
 		bg:        bg,
 		stop:      stop,
@@ -980,6 +980,11 @@ func (s *Service) Terminate(ctx context.Context, id, worker, actor string) (*Eng
 // Close tears an engagement down from any state: every container and
 // network is removed, and its sandboxes are archived read-only.
 func (s *Service) Close(ctx context.Context, id string) (*Engagement, error) {
+	// Checks interrupted by the close are waited for after the lock is
+	// released (deferred calls run last-in first-out), so no check
+	// container outlives the close.
+	var done <-chan struct{}
+	defer func() { waitChecks(done) }()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	e, err := s.store.load(id)
@@ -989,16 +994,14 @@ func (s *Service) Close(ctx context.Context, id string) (*Engagement, error) {
 	if !CanTransition(e.State, Closed) {
 		return nil, fmt.Errorf("%w: %s is already closed", ErrState, id)
 	}
+	done = s.stopChecks(id)
 	return e, s.teardown(ctx, e, audit.ActorPO, "")
 }
 
 // teardown removes every container of an engagement, archives its
 // sandboxes and closes it. Called with s.mu held.
 func (s *Service) teardown(ctx context.Context, e *Engagement, actor, reason string) error {
-	if cancel := s.checking[e.ID]; cancel != nil {
-		cancel()
-		delete(s.checking, e.ID)
-	}
+	s.stopChecks(e.ID)
 	// Checks interrupted by the close leave no container behind.
 	if err := s.cfg.Runtime.RemoveChecks(ctx, e.ID); err != nil {
 		return fmt.Errorf("close %s: %w", e.ID, err)

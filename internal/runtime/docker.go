@@ -298,6 +298,9 @@ func (d *Docker) RunCheck(ctx context.Context, c CheckSpec) (*CheckResult, error
 	if err := c.Validate(); err != nil {
 		return nil, err
 	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	name := CheckName(c.Engagement, c.Name)
 	uid := strconv.Itoa(CheckUID)
 	workdir := c.WorkDir

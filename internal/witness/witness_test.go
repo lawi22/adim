@@ -320,8 +320,12 @@ func TestAnchorerRun(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	go s.anchorer.Run(ctx, 5*time.Millisecond)
-	s.append(t, 25)
-	waitFor(t, func() bool { return len(s.w.Receipts()) >= 2 })
+	// Two batches, each past Every: one anchor each, however fast the
+	// entries arrive.
+	s.append(t, 12)
+	waitFor(t, func() bool { return len(s.w.Receipts()) == 1 })
+	s.append(t, 12)
+	waitFor(t, func() bool { return len(s.w.Receipts()) == 2 })
 
 	// The witness goes down; a close is anchored once it is back.
 	s.srv.Close()

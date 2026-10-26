@@ -42,10 +42,7 @@ func (s *Service) Reject(ctx context.Context, id, feedback string) (*Engagement,
 	}); err != nil {
 		return nil, err
 	}
-	if cancel := s.checking[id]; cancel != nil {
-		cancel()
-		delete(s.checking, id)
-	}
+	s.stopChecks(id)
 	e.Iteration++
 	e.Feedback, e.State, e.Review = feedback, Running, nil
 	for _, name := range restart {
