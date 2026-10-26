@@ -35,3 +35,7 @@ own scripted adim-proxy.
 against the compose stack, after `adim init` and `make demo-repo
 ADIM_REPOS=<dir>`; `make demo-pm` runs the M7 demo with the PM agent, on
 a fresh stack.
+
+`make witness` runs adim-witness on this machine (standing in for the
+Pi); add deploy/compose.witness.yaml to the stack to anchor the audit log
+to it, and check with `adim audit verify -witness http://127.0.0.1:7400`.

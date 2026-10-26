@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/lawi22/adim/catalog"
+	"github.com/lawi22/adim/internal/anchor"
 	"github.com/lawi22/adim/internal/audit"
 	"github.com/lawi22/adim/internal/checks"
 	"github.com/lawi22/adim/internal/engagement"
@@ -38,6 +39,11 @@ type Config struct {
 	GitleaksImage  string // pinned secret scanner image
 	MaxDiffFiles   int    // most files a promotion may change
 	MaxDiffBytes   int64  // most bytes a promotion may add or modify
+	// WitnessURL is the witness adimd anchors the audit log to; empty
+	// leaves the log unanchored.
+	WitnessURL     string
+	WitnessKeyFile string // the witness's public key
+	AnchorKeyFile  string // adimd's signing key
 	Logger         *slog.Logger
 }
 
@@ -64,6 +70,10 @@ func Run(ctx context.Context, cfg Config) error {
 		return err
 	}
 	defer func() { _ = alog.Close() }()
+	anchorer, err := newAnchorer(cfg, alog, log)
+	if err != nil {
+		return err
+	}
 
 	rt, err := runtime.NewDocker(runtime.DockerConfig{StateVolume: cfg.StateVolume, ProxyContainer: cfg.ProxyContainer})
 	if err != nil {
@@ -80,11 +90,23 @@ func Run(ctx context.Context, cfg Config) error {
 		UIDMin: cfg.UIDMin, UIDMax: cfg.UIDMax, Logger: log, ProxyURL: cfg.ProxyURL,
 		GitleaksImage: cfg.GitleaksImage,
 		SizeLimits:    checks.SizeLimits{Files: cfg.MaxDiffFiles, Bytes: cfg.MaxDiffBytes},
+		OnClose: func(id string) {
+			if anchorer == nil {
+				return
+			}
+			// A failure is retried by the anchorer's loop.
+			if err := anchorer.Anchor(ctx, "engagement "+id+" closed"); err != nil {
+				log.Warn("anchor after close", "engagement", id, "err", err)
+			}
+		},
 	})
 	if err != nil {
 		return err
 	}
 	defer svc.Shutdown()
+	if anchorer != nil {
+		go anchorer.Run(ctx, 5*time.Second)
+	}
 
 	api, err := poapi.NewServer(svc, string(tokenHash), auditPath, log)
 	if err != nil {
@@ -161,4 +183,25 @@ func purgeLoop(ctx context.Context, svc *engagement.Service, log *slog.Logger) {
 		case <-t.C:
 		}
 	}
+}
+
+// newAnchorer returns the anchorer for cfg's witness, or nil without one.
+func newAnchorer(cfg Config, alog *audit.Log, log *slog.Logger) (*anchor.Anchorer, error) {
+	if cfg.WitnessURL == "" {
+		log.Warn("no witness configured; the audit log is not anchored")
+		return nil, nil
+	}
+	key, err := anchor.LoadPrivate(cfg.AnchorKeyFile)
+	if err != nil {
+		return nil, fmt.Errorf("anchor key: %w (run `adim init` and mount anchor_ed25519)", err)
+	}
+	wpub, err := anchor.LoadPublic(cfg.WitnessKeyFile)
+	if err != nil {
+		return nil, fmt.Errorf("witness key: %w", err)
+	}
+	log.Info("anchoring the audit log", "witness", cfg.WitnessURL)
+	return &anchor.Anchorer{
+		Log: alog, Witness: anchor.NewClient(cfg.WitnessURL, wpub), Key: key,
+		URL: cfg.WitnessURL, Every: anchor.DefaultEvery, Logger: log,
+	}, nil
 }

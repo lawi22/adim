@@ -32,7 +32,7 @@ const usage = `usage:
   adim reject <engagement> -feedback <text> | -f <file>
   adim close <engagement>
   adim manifest render [-catalog file.cue] <manifest.yaml>
-  adim audit verify [-log <audit.jsonl>]
+  adim audit verify [-log <audit.jsonl>] [-witness <url> [-witness-key <file>] [-broker-key <file>]]
   adim audit show [-log <audit.jsonl>] [-engagement eng-0001] [-worker coder-1]
 
 Commands that talk to adimd read the PO token from $ADIM_HOME/token

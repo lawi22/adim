@@ -18,6 +18,7 @@ import (
 	"text/tabwriter"
 	"unicode"
 
+	"github.com/lawi22/adim/internal/anchor"
 	"github.com/lawi22/adim/internal/engagement"
 	"github.com/lawi22/adim/internal/poapi"
 )
@@ -106,6 +107,15 @@ func initCmd(args []string, rio IO) error {
 	}
 	if err := os.MkdirAll(home, 0o700); err != nil {
 		return fmt.Errorf("create %s: %w", home, err)
+	}
+	// The anchor key signs what adimd publishes to the witness. It is
+	// made once and never replaced: the witness trusts only this key.
+	anchorKey := filepath.Join(home, "anchor_ed25519")
+	if _, err := os.Stat(anchorKey); errors.Is(err, fs.ErrNotExist) {
+		if _, err := anchor.GenerateKey(anchorKey); err != nil {
+			return err
+		}
+		_, _ = fmt.Fprintf(rio.Out, "anchor key written to %s; give %s.pub to adim-witness -broker-key\n", anchorKey, anchorKey)
 	}
 	raw := make([]byte, 32)
 	if _, err := rand.Read(raw); err != nil {

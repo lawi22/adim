@@ -13,6 +13,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/lawi22/adim/internal/audit"
 	"github.com/lawi22/adim/internal/checks"
@@ -345,5 +346,35 @@ func TestPendingWorkerTerminated(t *testing.T) {
 	en, _ := e.svc.Get(id)
 	if en.Workers["tester-1"].State != WorkerTerminated || en.Workers["tester-1"].Handle.ContainerID != "" {
 		t.Errorf("tester = %+v", en.Workers["tester-1"])
+	}
+}
+
+// TestOnClose: adimd anchors the audit log once an engagement closes,
+// promoted or not.
+func TestOnClose(t *testing.T) {
+	closed := make(chan string, 2)
+	fake := runtimetest.New()
+	e := newEnvWith(t, fake, "", func(c *Config) { c.OnClose = func(id string) { closed <- id } })
+	fake.CheckFunc = fakeChecks(e.state)
+	id := e.draft(t)
+	if _, err := e.svc.Close(context.Background(), id); err != nil {
+		t.Fatal(err)
+	}
+	id2, _ := e.approved(t, func(id string) [][]byte { return [][]byte{coderManifest(id, "coder-1")} })
+	writeFiles(t, e.workspace(id2, "coder-1"), map[string]string{"x.txt": "x\n"})
+	e.exit(t, id2, "coder-1", 0)
+	v := e.reviewed(t, id2)
+	if _, err := e.svc.Promote(context.Background(), id2, PromoteRequest{Iteration: 1, ChecksHash: v.Checks.ChecksHash}); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{id, id2} {
+		select {
+		case got := <-closed:
+			if got != want {
+				t.Errorf("OnClose(%s), want %s", got, want)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatalf("no OnClose for %s", want)
+		}
 	}
 }

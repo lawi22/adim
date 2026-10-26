@@ -8,11 +8,13 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"text/tabwriter"
 	"unicode"
 
+	"github.com/lawi22/adim/internal/anchor"
 	"github.com/lawi22/adim/internal/audit"
 )
 
@@ -52,6 +54,9 @@ func auditVerify(args []string, rio IO) error {
 	fs := flag.NewFlagSet("audit verify", flag.ContinueOnError)
 	fs.SetOutput(rio.Err)
 	logPath := fs.String("log", "", "audit log `file` (default: fetch from adimd)")
+	witnessURL := fs.String("witness", "", "also check the log against the witness at `URL`")
+	witnessKey := fs.String("witness-key", "", "the witness's public key `file` (default $ADIM_HOME/witness_ed25519.pub)")
+	brokerKey := fs.String("broker-key", "", "adimd's public anchor key `file` (default $ADIM_HOME/anchor_ed25519.pub)")
 	if err := fs.Parse(args); err != nil || fs.NArg() != 0 {
 		return errUsage
 	}
@@ -60,11 +65,56 @@ func auditVerify(args []string, rio IO) error {
 		return err
 	}
 	defer func() { _ = f.Close() }()
+	if *witnessURL != "" {
+		return verifyWitness(f, name, *witnessURL, *witnessKey, *brokerKey, rio)
+	}
 	head, err := audit.Verify(f, nil)
 	if err != nil {
 		return fmt.Errorf("%s: %w", name, err)
 	}
 	_, err = fmt.Fprintf(rio.Out, "audit log OK: %d entries\nhead: seq %d, hash %s\n", head.Seq, head.Seq, head.Hash)
+	return err
+}
+
+// verifyWitness checks the log against every head the witness recorded,
+// trusting the witness's answers only as far as its signatures go.
+func verifyWitness(f io.Reader, name, url, witnessKey, brokerKey string, rio IO) error {
+	home, err := adimHome(rio)
+	if err != nil {
+		return err
+	}
+	if witnessKey == "" {
+		witnessKey = filepath.Join(home, "witness_ed25519.pub")
+	}
+	if brokerKey == "" {
+		brokerKey = filepath.Join(home, "anchor_ed25519.pub")
+	}
+	wpub, err := anchor.LoadPublic(witnessKey)
+	if err != nil {
+		return fmt.Errorf("witness key: %w (copy witness_ed25519.pub from the witness's store)", err)
+	}
+	bpub, err := anchor.LoadPublic(brokerKey)
+	if err != nil {
+		return fmt.Errorf("broker key: %w", err)
+	}
+	rs, err := anchor.NewClient(url, wpub).Receipts(context.Background())
+	if err != nil {
+		return err
+	}
+	rep, err := anchor.Check(f, rs, wpub, bpub)
+	if err != nil {
+		return fmt.Errorf("%s: %w", name, err)
+	}
+	_, _ = fmt.Fprintf(rio.Out, "audit log OK: %d entries\nhead: seq %d, hash %s\n", rep.Head.Seq, rep.Head.Seq, rep.Head.Hash)
+	if rep.Last == nil {
+		_, err = fmt.Fprintln(rio.Out, "witness: no anchors yet; nothing is protected against a rewrite")
+		return err
+	}
+	_, err = fmt.Fprintf(rio.Out, "witness: consistent with %d anchor(s); the last covers seq %d (%s, %s)\n",
+		rep.Anchors, rep.Last.Seq, safe(rep.Last.Reason), rep.Last.TS)
+	if err == nil && rep.Head.Seq > rep.Last.Seq {
+		_, err = fmt.Fprintf(rio.Out, "witness: entries %d to %d are not anchored yet\n", rep.Last.Seq+1, rep.Head.Seq)
+	}
 	return err
 }
 

@@ -71,6 +71,9 @@ type Config struct {
 	ListenPM func(engagement string, uid int) (net.Listener, error)
 	// PMPoll is how often a PM's wait checks for changes.
 	PMPoll time.Duration
+	// OnClose runs, in the background, after an engagement closes; adimd
+	// anchors the audit log there.
+	OnClose func(engagement string)
 }
 
 // Service runs engagements. Its methods are safe for concurrent use; one
@@ -1033,7 +1036,14 @@ func (s *Service) teardown(ctx context.Context, e *Engagement, actor, reason str
 		return err
 	}
 	e.State, e.ArchiveExpires = Closed, &expires
-	return s.store.save(e)
+	if err := s.store.save(e); err != nil {
+		return err
+	}
+	if s.cfg.OnClose != nil {
+		id := e.ID
+		s.wg.Go(func() { s.cfg.OnClose(id) })
+	}
+	return nil
 }
 
 // PurgeArchives deletes archived sandboxes past their retention.

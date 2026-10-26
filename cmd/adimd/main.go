@@ -34,6 +34,9 @@ func run() int {
 	flag.StringVar(&cfg.GitleaksImage, "gitleaks-image", checks.DefaultGitleaksImage, "pinned secret scanner `image`")
 	flag.IntVar(&cfg.MaxDiffFiles, "max-diff-files", checks.DefaultSizeLimits.Files, "most `files` a promotion may change")
 	flag.Int64Var(&cfg.MaxDiffBytes, "max-diff-bytes", checks.DefaultSizeLimits.Bytes, "most `bytes` a promotion may add or modify")
+	flag.StringVar(&cfg.WitnessURL, "witness", "", "witness `URL` to anchor the audit log to (default: none)")
+	flag.StringVar(&cfg.WitnessKeyFile, "witness-key", "/run/secrets/witness_ed25519_pub", "the witness's public key `file`")
+	flag.StringVar(&cfg.AnchorKeyFile, "anchor-key", "/run/secrets/anchor_ed25519", "adimd's anchor signing key `file`")
 	flag.Parse()
 	if *showVersion {
 		fmt.Println(version.String("adimd"))
