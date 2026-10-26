@@ -181,6 +181,9 @@ func (s *Service) log(ctx context.Context, eng, actor, event string, data map[st
 	return nil
 }
 
+// Repos lists the target repos an engagement can be created on.
+func (s *Service) Repos() ([]string, error) { return s.cfg.Repos.List() }
+
 // Get returns an engagement.
 func (s *Service) Get(id string) (*Engagement, error) {
 	s.mu.Lock()

@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>adim</title>
+<link rel="stylesheet" href="app.css">
+<script type="module" src="app.js"></script>
+</head>
+<body>
+<header class="top">
+  <span class="logo">adim</span>
+  <span id="status" class="status"></span>
+</header>
+<div class="layout">
+  <aside class="sidebar">
+    <button id="new" class="primary" type="button">+ New engagement</button>
+    <ul id="engagements" class="engagements"></ul>
+  </aside>
+  <main class="main">
+    <section id="view" class="view"></section>
+    <form id="composer" class="composer">
+      <textarea id="composer-text" rows="3"></textarea>
+      <button id="composer-send" class="primary" type="submit">Send</button>
+    </form>
+  </main>
+</div>
+</body>
+</html>

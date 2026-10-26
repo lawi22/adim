@@ -3,6 +3,7 @@
 package poapi
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"crypto/subtle"
@@ -124,6 +125,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /v1/engagements/{id}/pm", s.pm)
 	mux.HandleFunc("POST /v1/engagements/{id}/pm/approve", s.approvePM)
 	mux.HandleFunc("GET /v1/audit", s.auditLog)
+	mux.HandleFunc("GET /v1/repos", s.repos)
 	return s.authenticate(mux)
 }
 
@@ -276,8 +278,18 @@ func (s *Server) approvePM(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// auditLog streams the raw log; the CLI verifies it locally.
-func (s *Server) auditLog(w http.ResponseWriter, _ *http.Request) {
+func (s *Server) repos(w http.ResponseWriter, r *http.Request) {
+	s.reply(w, r, func() (any, error) { return s.svc.Repos() })
+}
+
+// auditLog streams the raw log; the CLI verifies it locally. With
+// ?engagement=, it streams only that engagement's entries, and only the
+// ones the chain verifies up to: a view, not something to verify.
+func (s *Server) auditLog(w http.ResponseWriter, r *http.Request) {
+	if id := r.URL.Query().Get("engagement"); id != "" {
+		s.auditOf(w, id)
+		return
+	}
 	f, err := os.Open(s.auditPath)
 	if err != nil {
 		s.fail(w, fmt.Errorf("open audit log: %w", err))
@@ -327,4 +339,25 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(v)
+}
+
+func (s *Server) auditOf(w http.ResponseWriter, id string) {
+	var buf bytes.Buffer
+	_, err := audit.ReadFile(s.auditPath, func(e audit.Entry) error {
+		if e.Engagement != id {
+			return nil
+		}
+		b, err := json.Marshal(e)
+		if err != nil {
+			return err
+		}
+		buf.Write(append(b, '\n'))
+		return nil
+	})
+	if err != nil {
+		s.fail(w, fmt.Errorf("read audit log: %w", err))
+		return
+	}
+	w.Header().Set("Content-Type", "application/x-ndjson")
+	_, _ = w.Write(buf.Bytes())
 }

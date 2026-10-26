@@ -212,6 +212,12 @@ func (c *Client) ApprovePM(ctx context.Context, id, hash string) (*engagement.En
 	return &e, c.do(ctx, http.MethodPost, "/v1/engagements/"+enc(id)+"/pm/approve", AmendmentDecision{Hash: hash}, &e)
 }
 
+// Repos lists the target repos.
+func (c *Client) Repos(ctx context.Context) ([]string, error) {
+	var rs []string
+	return rs, c.do(ctx, http.MethodGet, "/v1/repos", nil, &rs)
+}
+
 // AuditLog copies the raw audit log to w.
 func (c *Client) AuditLog(ctx context.Context, w io.Writer) error {
 	return c.do(ctx, http.MethodGet, "/v1/audit", nil, w)

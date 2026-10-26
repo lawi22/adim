@@ -1,7 +1,10 @@
 package cli
 
 import (
+	"context"
+	"io"
 	"log/slog"
+	"net/http"
 	"net/http/httptest"
 	"os"
 	"os/exec"
@@ -384,5 +387,38 @@ func TestAmendFlow(t *testing.T) {
 	h.must("", "amend", "eng-0001", writeFile(t, "coder-1c.yaml", strings.Replace(coderYAML, "ttl_minutes: 90", "ttl_minutes: 100", 1)))
 	if out := h.must("", "deny", "eng-0001", "-reason", "no"); !strings.Contains(out, "amendment #2 denied") {
 		t.Errorf("deny amendment: %s", out)
+	}
+}
+
+// TestReposAndAuditFilter covers the two calls the GUI adds to adimd: the
+// repos it can start an engagement on, and one engagement's entries.
+func TestReposAndAuditFilter(t *testing.T) {
+	h := newHarness(t)
+	if err := os.MkdirAll(filepath.Join(h.repos, "not-a-repo"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	token, err := os.ReadFile(filepath.Join(h.env["ADIM_HOME"], "token"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := poapi.NewClient(h.env["ADIM_ADDR"], strings.TrimSpace(string(token)))
+	repos, err := c.Repos(context.Background())
+	if err != nil || strings.Join(repos, ",") != "toy" {
+		t.Errorf("repos = %v, %v", repos, err)
+	}
+	h.must("", "engagement", "new", "-repo", "toy")
+	h.must("", "engagement", "new", "-repo", "toy")
+	h.must("", "brief", "eng-0002", "Second")
+	req, _ := http.NewRequest("GET", h.env["ADIM_ADDR"]+"/v1/audit?engagement=eng-0002", nil)
+	req.Header.Set("Authorization", "Bearer "+strings.TrimSpace(string(token)))
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	b, _ := io.ReadAll(resp.Body)
+	lines := strings.Split(strings.TrimSpace(string(b)), "\n")
+	if len(lines) != 2 || strings.Contains(string(b), `"eng-0001"`) || !strings.Contains(lines[1], "brief.set") {
+		t.Errorf("filtered audit:\n%s", b)
 	}
 }

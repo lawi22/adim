@@ -37,6 +37,25 @@ func (r Repos) Path(name string) (string, error) {
 	return p, nil
 }
 
+// List returns the names of the git repos directly under the root, the
+// ones Path accepts. A repo is a directory holding .git.
+func (r Repos) List() ([]string, error) {
+	entries, err := os.ReadDir(r.Root)
+	if err != nil {
+		return nil, fmt.Errorf("list repos under %s: %w", r.Root, err)
+	}
+	names := []string{}
+	for _, e := range entries {
+		if !e.IsDir() || !repoNameRe.MatchString(e.Name()) || strings.Contains(e.Name(), "..") {
+			continue
+		}
+		if _, err := os.Stat(filepath.Join(r.Root, e.Name(), ".git")); err == nil {
+			names = append(names, e.Name())
+		}
+	}
+	return names, nil
+}
+
 // git runs git on a trusted repo with hooks, fsmonitor, and system and
 // global config disabled.
 func git(ctx context.Context, repo string, stdout io.Writer, args ...string) error {

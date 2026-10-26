@@ -20,6 +20,7 @@ const usage = `usage:
   adim engagement list
   adim engagement show <engagement>
   adim brief <engagement> <text...> | -f <file>
+  adim ui [-listen 127.0.0.1:7301]          (the GUI, in your browser)
   adim pm start <engagement> [-yes]         (an agent PM proposes, monitors and reports)
   adim propose <engagement> [-rationale <text>] <manifest.yaml>...
   adim approve <engagement> [-yes]          (the proposal, or a pending amendment)
@@ -102,6 +103,8 @@ func run(args []string, rio IO) error {
 		return denyCmd(rest, rio)
 	case "suspend", "terminate":
 		return workerCmd(cmd, rest, rio)
+	case "ui":
+		return uiCmd(rest, rio)
 	case "pm":
 		if len(rest) < 1 || rest[0] != "start" {
 			return errUsage
