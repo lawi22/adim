@@ -85,6 +85,19 @@ func waitChecks(done <-chan struct{}) {
 	}
 }
 
+// afterChecks waits for checks stopped by a close, then removes any check
+// container they left, such as one whose create was still in flight.
+// Called without s.mu.
+func (s *Service) afterChecks(id string, done <-chan struct{}) {
+	if done == nil {
+		return
+	}
+	waitChecks(done)
+	if err := s.cfg.Runtime.RemoveChecks(context.Background(), id); err != nil {
+		s.cfg.Logger.Warn("remove check containers", "engagement", id, "err", err)
+	}
+}
+
 // startChecks runs the checks of an iteration in the background. Called
 // with s.mu held, or before the service is shared.
 func (s *Service) startChecks(id string, iteration int) {
@@ -528,7 +541,7 @@ func (s *Service) Promote(ctx context.Context, id string, req PromoteRequest) (*
 	// Deferred calls run last-in first-out: the lock is released before
 	// the wait for stopped checks.
 	var done <-chan struct{}
-	defer func() { waitChecks(done) }()
+	defer func() { s.afterChecks(id, done) }()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	e, err := s.store.load(id)

@@ -987,7 +987,7 @@ func (s *Service) Close(ctx context.Context, id string) (*Engagement, error) {
 	// released (deferred calls run last-in first-out), so no check
 	// container outlives the close.
 	var done <-chan struct{}
-	defer func() { waitChecks(done) }()
+	defer func() { s.afterChecks(id, done) }()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	e, err := s.store.load(id)

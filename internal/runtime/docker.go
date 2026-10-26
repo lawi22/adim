@@ -279,6 +279,20 @@ func (d *Docker) Unpause(ctx context.Context, h Handle) error {
 	return nil
 }
 
+// removeLate removes a check container whose create was cancelled, if
+// Docker created it anyway, waiting a little for it to appear.
+func (d *Docker) removeLate(name string) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	for ctx.Err() == nil {
+		_, err := d.c.ContainerRemove(ctx, name, client.ContainerRemoveOptions{Force: true})
+		if err == nil {
+			return
+		}
+		time.Sleep(250 * time.Millisecond)
+	}
+}
+
 // CheckName returns the container name for a check.
 func CheckName(engagement, check string) string {
 	return "adim-" + engagement + "-check-" + check
@@ -323,6 +337,10 @@ func (d *Docker) RunCheck(ctx context.Context, c CheckSpec) (*CheckResult, error
 		HostConfig: CheckHostConfig(&c, d.cfg.StateVolume, d.cfg.VolumePrefix),
 	})
 	if err != nil {
+		if ctx.Err() != nil {
+			// Docker may finish a create the client gave up on; remove it.
+			d.removeLate(name)
+		}
 		return nil, fmt.Errorf("create check %s: %w", name, err)
 	}
 	defer func() {
