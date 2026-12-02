@@ -380,9 +380,9 @@ Out of scope for M0–M10, in rough order of value:
 
 ## Open questions
 
-- [ ] License: MIT or Apache-2.0, if others will use it
+- [x] License: Apache-2.0
 - [ ] Confirm the default models per role before M5
 - [ ] Witness protocol: plain HTTPS with a signing key, or something simpler on the LAN
 - [ ] Whether `adimd` should run natively on Linux hosts once the container setup works
-- [ ] Repo visibility on GitHub: public from M0, or after M3
+- [x] Repo visibility on GitHub: public after M10
 - [ ] Whether `adim ui` should later become a desktop wrapper with a native folder picker

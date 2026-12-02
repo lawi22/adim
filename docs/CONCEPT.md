@@ -8,7 +8,7 @@ The harness lets a human product owner (PO) hand work to AI agents the way an or
 
 The thesis: agents make everything they can reach non-deterministic. Instead of trusting prompts to keep agents in line, the harness bounds that non-determinism with real operating-system identities, quarantine and a deterministic audit trail.
 
-It is a personal side project at the intersection of agentic engineering, IAM and cybersecurity. Working name not yet chosen.
+It is a personal side project at the intersection of agentic engineering, IAM and cybersecurity.
 
 ## Core principles
 
