@@ -4,7 +4,7 @@ VERSION  ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev
 COMMIT   ?= $(shell git rev-parse --short HEAD 2>/dev/null || echo unknown)
 LDFLAGS  := -s -w -X $(PKG).Version=$(VERSION) -X $(PKG).Commit=$(COMMIT)
 
-.PHONY: build build-linux-arm64 smoke-linux-arm64 test lint images integration demo-repo demo demo-pm demo-ui demo-ui-check witness browser clean
+.PHONY: build build-linux-arm64 smoke-linux-arm64 test lint images integration demo demo-pm demo-ui demo-ui-check witness browser clean
 
 # The pinned secret scanner; keep in step with checks.DefaultGitleaksImage.
 GITLEAKS_IMAGE := ghcr.io/gitleaks/gitleaks:v8.30.1
@@ -69,48 +69,27 @@ integration: images
 			|| exit 1; \
 	done
 
-# A git repo of examples/toy-repo under $(ADIM_REPOS), for a demo run.
-demo-repo:
-	@test -n "$(ADIM_REPOS)" || { echo "set ADIM_REPOS"; exit 1; }
-	@test ! -e "$(ADIM_REPOS)/toy-repo" || { echo "$(ADIM_REPOS)/toy-repo exists"; exit 1; }
-	mkdir -p "$(ADIM_REPOS)" && cp -R examples/toy-repo "$(ADIM_REPOS)/toy-repo"
-	git -C "$(ADIM_REPOS)/toy-repo" init -q -b main
-	git -C "$(ADIM_REPOS)/toy-repo" add .
-	git -C "$(ADIM_REPOS)/toy-repo" -c user.name=adim -c user.email=adim@example.com commit -q -m "toy repo with a seeded bug"
-	@echo "$(ADIM_REPOS)/toy-repo is ready"
-
-# The M6 demo with the scripted model, you as the PM: run `adim init` and
-# `make demo-repo ADIM_REPOS=...` first. It starts the stack in scripted
-# mode and drives it with bin/adim.
+# The M6 demo with the scripted model, you as the PM: `adim demo` starts
+# the demo stack on its own fresh volumes, then bin/adim drives it.
 demo: build images
-	@test -n "$(ADIM_REPOS)" || { echo "set ADIM_REPOS"; exit 1; }
-	bin/adim repo add "$(ADIM_REPOS)/toy-repo" && bin/adim up -images local -scripted toy-fix
-	ADIM=bin/adim ADIM_REPOS="$(ADIM_REPOS)" sh examples/demo.sh
+	bin/adim demo -images local -no-ui
+	ADIM=bin/adim ADIM_REPOS="$(ADIM_HOME)/demo" sh examples/demo.sh
 
-# The M7 demo: the PM agent staffs, monitors and reports. The scripted PM
-# proposes for eng-0001, so run it on a fresh state volume.
+# The M7 demo: the PM agent staffs, monitors and reports.
 demo-pm: build images
-	@test -n "$(ADIM_REPOS)" || { echo "set ADIM_REPOS"; exit 1; }
-	bin/adim repo add "$(ADIM_REPOS)/toy-repo" && bin/adim up -images local -scripted toy-fix
-	ADIM=bin/adim ADIM_REPOS="$(ADIM_REPOS)" sh examples/demo-pm.sh
+	bin/adim demo -images local -no-ui
+	ADIM=bin/adim ADIM_REPOS="$(ADIM_HOME)/demo" sh examples/demo-pm.sh
 
 # The GUI in headless Chrome against an in-process adimd (needs Chrome).
 browser:
 	go test -tags browser -count=1 -run TestBrowserLoop ./internal/ui/
 
-# The scripted stack with the GUI: open the link adim ui prints and run
-# the M7 demo by hand. Start from a fresh state volume: the scripted PM
-# proposes for eng-0001.
+# The scripted demo in the GUI, by hand: what `adim demo` does for anyone.
 demo-ui: build images
-	@test -n "$(ADIM_REPOS)" || { echo "set ADIM_REPOS"; exit 1; }
-	bin/adim repo add "$(ADIM_REPOS)/toy-repo" && bin/adim up -images local -scripted toy-fix
-	bin/adim ui
+	bin/adim demo -images local
 
 # The same demo, clicked through by headless Chrome.
 demo-ui-check: build images
-	@test -n "$(ADIM_REPOS)" || { echo "set ADIM_REPOS"; exit 1; }
-	@! docker volume inspect adim-state >/dev/null 2>&1 || { echo "adim-state exists: the scripted demo needs a fresh stack (bin/adim down && docker volume rm adim-state, if you mean it)"; exit 1; }
-	bin/adim repo add "$(ADIM_REPOS)/toy-repo" && bin/adim up -images local -scripted toy-fix
 	sh examples/demo-ui-check.sh
 
 # A witness on this machine, standing in for the Pi: anchors go to

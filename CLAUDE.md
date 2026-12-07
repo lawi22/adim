@@ -38,10 +38,11 @@ state volume and the proxy socket volume, as adimd does; each test starts
 its own scripted adim-proxy. The stack tests use the demo stack's
 volumes and skip if a stack is already running.
 
-`make demo ADIM_REPOS=<dir>` runs the scripted M6 demo (you as the PM)
-with `adim up -scripted toy-fix`, after `adim init` and `make demo-repo
-ADIM_REPOS=<dir>`; `make demo-pm` runs the M7 demo with the PM agent, on
-a fresh state volume.
+`adim demo` starts the scripted demo on its own volumes (never the real
+stack's): it removes any earlier demo, commits the toy repo (shipped in
+the broker image) into $ADIM_HOME/demo, and serves the UI. `make demo`
+runs the M6 demo on it from the CLI (you as the PM), `make demo-pm` the
+M7 demo with the PM agent.
 
 `make witness` runs adim-witness on this machine (standing in for the
 Pi); `adim up -witness http://host.docker.internal:7400` anchors the
@@ -51,4 +52,4 @@ checks it.
 `adim ui` serves the GUI (internal/ui/web: plain JS modules, no build;
 build every node with dom.js `el`, never from markup). `make browser`
 runs it in headless Chrome against an in-process adimd; `make
-demo-ui-check` clicks the scripted M7 demo through it on a fresh stack.
+demo-ui-check` clicks the scripted M7 demo through `adim demo`.

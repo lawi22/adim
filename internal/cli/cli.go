@@ -19,6 +19,7 @@ const usage = `usage:
   adim up [-images release|local] [-witness <url>] [-force]   (start adimd and adim-proxy)
   adim down [-force]
   adim status
+  adim demo [-images release|local] [-no-ui]   (the scripted demo, no API key needed)
   adim repo add <path> [-name <name>]       (connect a git repo; then adim up)
   adim repo list
   adim repo remove <name>
@@ -103,6 +104,8 @@ func run(args []string, rio IO) error {
 		return downCmd(rest, rio)
 	case "status":
 		return statusCmd(rest, rio)
+	case "demo":
+		return demoCmd(rest, rio)
 	case "repo":
 		return repoCmd(rest, rio)
 	case "engagement":

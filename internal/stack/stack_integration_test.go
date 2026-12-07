@@ -183,3 +183,74 @@ func TestUpDown(t *testing.T) {
 		t.Errorf("down removed the state volume: %v", err)
 	}
 }
+
+// TestResetDemo: resetting the demo removes the earlier demo's agents,
+// their networks and its volumes, and leaves another stack's agents
+// alone.
+func TestResetDemo(t *testing.T) {
+	c := dockerClient(t)
+	ctx := context.Background()
+	s := &Stack{C: c}
+	if items, err := s.list(ctx, ""); err != nil || len(items) > 0 {
+		t.Skipf("an adim stack exists on this engine; not touching it (%d, %v)", len(items), err)
+	}
+	const other = "adim-itest-other-state"
+	demo := VolumesFor(Demo).State
+	for _, v := range []string{demo, other} {
+		if _, err := c.VolumeCreate(ctx, client.VolumeCreateOptions{Name: v}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	agent := func(name, volume string) string {
+		if _, err := c.NetworkCreate(ctx, name, client.NetworkCreateOptions{Driver: "bridge", Internal: true}); err != nil {
+			t.Fatal(err)
+		}
+		res, err := c.ContainerCreate(ctx, client.ContainerCreateOptions{
+			Name: name,
+			Config: &container.Config{Image: "alpine:3.22", Cmd: []string{"sleep", "60"}, Labels: map[string]string{
+				"adim.managed": "true", "adim.worker": "coder-1", "adim.engagement": "eng-0001",
+			}},
+			HostConfig: &container.HostConfig{
+				Mounts:      []mount.Mount{{Type: mount.TypeVolume, Source: volume, Target: "/v"}},
+				NetworkMode: container.NetworkMode(name),
+			},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return res.ID
+	}
+	demoAgent := agent("adim-itest-demo-coder", demo)
+	otherAgent := agent("adim-itest-other-coder", other)
+	t.Cleanup(func() {
+		ctx := context.Background()
+		for _, id := range []string{demoAgent, otherAgent} {
+			_, _ = c.ContainerRemove(ctx, id, client.ContainerRemoveOptions{Force: true})
+		}
+		for _, n := range []string{"adim-itest-demo-coder", "adim-itest-other-coder"} {
+			_, _ = c.NetworkRemove(ctx, n, client.NetworkRemoveOptions{})
+		}
+		for _, v := range []string{demo, other} {
+			_, _ = c.VolumeRemove(ctx, v, client.VolumeRemoveOptions{Force: true})
+		}
+	})
+
+	if err := s.resetDemo(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.ContainerInspect(ctx, demoAgent, client.ContainerInspectOptions{}); !cerrdefs.IsNotFound(err) {
+		t.Errorf("the demo's agent survived: %v", err)
+	}
+	if _, err := c.NetworkInspect(ctx, "adim-itest-demo-coder", client.NetworkInspectOptions{}); !cerrdefs.IsNotFound(err) {
+		t.Errorf("the demo agent's network survived: %v", err)
+	}
+	if _, err := c.VolumeInspect(ctx, demo, client.VolumeInspectOptions{}); !cerrdefs.IsNotFound(err) {
+		t.Errorf("the demo state volume survived: %v", err)
+	}
+	if _, err := c.ContainerInspect(ctx, otherAgent, client.ContainerInspectOptions{}); err != nil {
+		t.Errorf("another stack's agent was removed: %v", err)
+	}
+	if _, err := c.VolumeInspect(ctx, other, client.VolumeInspectOptions{}); err != nil {
+		t.Errorf("another stack's volume was removed: %v", err)
+	}
+}

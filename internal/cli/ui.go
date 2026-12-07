@@ -23,6 +23,11 @@ func uiCmd(args []string, rio IO) error {
 	if err != nil || len(pos) != 0 {
 		return errUsage
 	}
+	return serveUI(rio, *listen, *witness)
+}
+
+// serveUI serves the GUI until interrupted.
+func serveUI(rio IO, listen, witness string) error {
 	token, err := readToken(rio)
 	if err != nil {
 		return err
@@ -31,7 +36,7 @@ func uiCmd(args []string, rio IO) error {
 	if addr == "" {
 		addr = defaultAddr
 	}
-	ln, port, err := ui.Listen(*listen)
+	ln, port, err := ui.Listen(listen)
 	if err != nil {
 		return err
 	}
@@ -46,7 +51,7 @@ func uiCmd(args []string, rio IO) error {
 		return err
 	}
 	srv, err := ui.New(addr, token, secret, port, slog.New(slog.NewTextHandler(rio.Err, nil)), ui.Options{
-		WitnessURL: *witness,
+		WitnessURL: witness,
 		WitnessKey: filepath.Join(home, "witness_ed25519.pub"),
 		BrokerKey:  filepath.Join(home, "anchor_ed25519.pub"),
 	})
@@ -63,7 +68,8 @@ func uiCmd(args []string, rio IO) error {
 		defer cancel()
 		_ = hs.Shutdown(sctx)
 	}()
-	_, _ = fmt.Fprintf(rio.Out, "adim ui: open http://127.0.0.1:%s/#s=%s\n(the link is the session; keep it to yourself. Ctrl-C stops the UI.)\n", port, secret)
+	link := fmt.Sprintf("http://127.0.0.1:%s/#s=%s", port, secret)
+	_, _ = fmt.Fprintf(rio.Out, "adim ui: open %s\n(the link is the session; keep it to yourself. Ctrl-C stops the UI.)\n", link)
 	if err := hs.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		return err
 	}

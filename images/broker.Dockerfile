@@ -18,4 +18,6 @@ RUN CGO_ENABLED=0 go build -trimpath \
 FROM alpine:3.22
 RUN apk add --no-cache git
 COPY --from=build /out/adimd /usr/local/bin/adimd
+# The toy repo `adim demo` copies out and commits on the PO's machine.
+COPY examples/toy-repo /usr/share/adim/toy-repo
 ENTRYPOINT ["/usr/local/bin/adimd"]
