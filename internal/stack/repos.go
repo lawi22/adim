@@ -89,6 +89,18 @@ func (r Registry) Add(path, name string) (Repo, error) {
 	return repo, r.save(append(repos, repo))
 }
 
+// Check reports the first connected repo whose folder is gone. `up`
+// checks before it changes anything: the engine only notices a missing
+// bind source after the old adimd is removed.
+func Check(repos []Repo) error {
+	for _, x := range repos {
+		if fi, err := os.Stat(x.Path); err != nil || !fi.IsDir() {
+			return fmt.Errorf("connected repo %q is no longer at %s; `adim repo remove %s`, or put it back", x.Name, x.Path, x.Name)
+		}
+	}
+	return nil
+}
+
 // Remove disconnects the repo called name.
 func (r Registry) Remove(name string) error {
 	repos, err := r.List()
@@ -106,6 +118,10 @@ func (r Registry) save(repos []Repo) error {
 	slices.SortFunc(repos, func(a, b Repo) int { return strings.Compare(a.Name, b.Name) })
 	b, err := json.MarshalIndent(repos, "", "  ")
 	if err != nil {
+		return fmt.Errorf("save repos: %w", err)
+	}
+	// `adim repo add` may come before `adim init`.
+	if err := os.MkdirAll(filepath.Dir(r.File), 0o700); err != nil {
 		return fmt.Errorf("save repos: %w", err)
 	}
 	tmp := r.File + ".tmp"

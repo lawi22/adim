@@ -41,7 +41,7 @@ func (s *Stack) Demo(ctx context.Context, o Options, sec Secrets, repoDir string
 	if err := s.resetDemo(ctx); err != nil {
 		return err
 	}
-	if err := s.ensureImages(ctx, o.Images); err != nil {
+	if _, err := s.ensureImages(ctx, o.Images); err != nil {
 		return err
 	}
 	s.say("committing the toy repo in %s", repoDir)

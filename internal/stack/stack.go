@@ -107,11 +107,18 @@ func (s *Stack) Up(ctx context.Context, o Options, sec Secrets, busy Busy) error
 	if err := s.checkOthers(ctx, o.Mode); err != nil {
 		return err
 	}
-	if err := s.ensureImages(ctx, o.Images); err != nil {
+	ids, err := s.ensureImages(ctx, o.Images)
+	if err != nil {
 		return err
 	}
 
-	extra := map[string]string{BrokerName: digest(brokerFiles), ProxyName: digest(proxyFiles)}
+	// The image IDs, so a rebuilt adim/broker:dev recreates adimd although
+	// its ref is unchanged. Agent and check images are refs adimd uses
+	// when it starts them, so it needs no restart for those.
+	extra := map[string]string{
+		BrokerName: digest(brokerFiles) + "\x00" + ids[o.Images.Broker],
+		ProxyName:  digest(proxyFiles) + "\x00" + ids[o.Images.Proxy],
+	}
 	type plan struct {
 		c        Container
 		hash     string
@@ -314,30 +321,37 @@ func isLocal(ref string) bool {
 	return strings.HasPrefix(ref, "adim/") && strings.HasSuffix(ref, ":dev")
 }
 
-func (s *Stack) ensureImages(ctx context.Context, im Images) error {
+// ensureImages pulls what is missing and returns each ref's image ID.
+func (s *Stack) ensureImages(ctx context.Context, im Images) (map[string]string, error) {
+	ids := map[string]string{}
 	for _, ref := range []string{im.Broker, im.Proxy, im.Agent, im.Gitleaks} {
-		_, err := s.C.ImageInspect(ctx, ref)
+		res, err := s.C.ImageInspect(ctx, ref)
 		if err == nil {
+			ids[ref] = res.ID
 			continue
 		}
 		if !cerrdefs.IsNotFound(err) {
-			return fmt.Errorf("inspect image %s: %w", ref, err)
+			return nil, fmt.Errorf("inspect image %s: %w", ref, err)
 		}
 		if isLocal(ref) {
-			return fmt.Errorf("image %s is missing; build it with `make images`", ref)
+			return nil, fmt.Errorf("image %s is missing; build it with `make images`", ref)
 		}
 		s.say("pulling %s", ref)
 		resp, err := s.C.ImagePull(ctx, ref, client.ImagePullOptions{})
 		if err != nil {
-			return fmt.Errorf("pull %s: %w", ref, err)
+			return nil, fmt.Errorf("pull %s: %w", ref, err)
 		}
 		err = resp.Wait(ctx)
 		_ = resp.Close()
 		if err != nil {
-			return fmt.Errorf("pull %s: %w", ref, err)
+			return nil, fmt.Errorf("pull %s: %w", ref, err)
 		}
+		if res, err = s.C.ImageInspect(ctx, ref); err != nil {
+			return nil, fmt.Errorf("inspect image %s after pulling: %w", ref, err)
+		}
+		ids[ref] = res.ID
 	}
-	return nil
+	return ids, nil
 }
 
 func (s *Stack) ensureNetwork(ctx context.Context, m Mode) error {

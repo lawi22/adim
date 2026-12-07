@@ -256,3 +256,42 @@ func TestRegistry(t *testing.T) {
 		t.Error("removing twice: want an error")
 	}
 }
+
+// TestRegistryNoHome: `adim repo add` may come before `adim init`.
+func TestRegistryNoHome(t *testing.T) {
+	repo := t.TempDir()
+	if err := os.Mkdir(filepath.Join(repo, ".git"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	reg := Registry{File: filepath.Join(t.TempDir(), "not-yet", "repos.json")}
+	if _, err := reg.Add(repo, "r"); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := reg.List(); err != nil || len(got) != 1 {
+		t.Errorf("list = %v, %v", got, err)
+	}
+}
+
+// TestCheckRepos: `up` refuses before it changes anything when a
+// connected repo's folder is gone.
+func TestCheckRepos(t *testing.T) {
+	here := t.TempDir()
+	for name, tc := range map[string]struct {
+		repos []Repo
+		ok    bool
+	}{
+		"none":    {nil, true},
+		"present": {[]Repo{{Name: "a", Path: here}}, true},
+		"gone":    {[]Repo{{Name: "a", Path: here}, {Name: "b", Path: filepath.Join(here, "gone")}}, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			err := Check(tc.repos)
+			if (err == nil) != tc.ok {
+				t.Fatalf("Check = %v, want ok=%v", err, tc.ok)
+			}
+			if err != nil && !strings.Contains(err.Error(), "adim repo remove b") {
+				t.Errorf("error does not say how to fix it: %v", err)
+			}
+		})
+	}
+}

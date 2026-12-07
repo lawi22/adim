@@ -189,6 +189,9 @@ func upCmd(args []string, rio IO) error {
 	if err != nil {
 		return err
 	}
+	if err := stack.Check(repos); err != nil {
+		return err
+	}
 	ctx := context.Background()
 	eng, err := findEngine(ctx, rio)
 	if err != nil {

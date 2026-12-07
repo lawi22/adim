@@ -42,11 +42,11 @@ const pingTimeout = 3 * time.Second
 // Find returns the first candidate whose engine answers a ping. The error
 // names every place it looked.
 func Find(ctx context.Context, env Env) (*Engine, error) {
-	cands, err := Candidates(env)
+	cands, notes, err := Candidates(env)
 	if err != nil {
 		return nil, err
 	}
-	var tried []string
+	tried := notes
 	for _, c := range cands {
 		cl, err := client.New(client.WithHost(c.Host))
 		if err != nil {
@@ -72,15 +72,21 @@ func Find(ctx context.Context, env Env) (*Engine, error) {
 
 // Candidates lists where to look, in order: $DOCKER_HOST, the current
 // docker context, then the sockets of the engines adim knows. Sockets that
-// don't exist are left out.
-func Candidates(env Env) ([]Candidate, error) {
+// don't exist are left out. A context named in $DOCKER_CONTEXT must work;
+// a stale one in the docker config (an engine since uninstalled, say) is
+// skipped, with a note on why, so the known sockets still get a try.
+func Candidates(env Env) (cands []Candidate, notes []string, err error) {
 	if h := env.Getenv("DOCKER_HOST"); h != "" {
-		return []Candidate{{Host: h, Source: "$DOCKER_HOST"}}, nil
+		return []Candidate{{Host: h, Source: "$DOCKER_HOST"}}, nil, nil
 	}
 	var out []Candidate
 	name, host, err := currentContext(env)
 	if err != nil {
-		return nil, err
+		if env.Getenv("DOCKER_CONTEXT") != "" {
+			return nil, nil, err
+		}
+		notes = append(notes, err.Error()+" (skipped)")
+		host = ""
 	}
 	if host != "" {
 		out = append(out, Candidate{Host: host, Source: "docker context " + name})
@@ -104,7 +110,7 @@ func Candidates(env Env) ([]Candidate, error) {
 			out = append(out, Candidate{Host: h, Source: s.Source})
 		}
 	}
-	return out, nil
+	return out, notes, nil
 }
 
 // currentContext returns the docker CLI's current context and its host,

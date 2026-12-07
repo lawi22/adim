@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -66,7 +67,7 @@ func TestCandidates(t *testing.T) {
 	t.Run("DOCKER_HOST wins alone", func(t *testing.T) {
 		home := shortHome(t)
 		listen(t, filepath.Join(home, ".orbstack", "run", "docker.sock"))
-		got, err := Candidates(envOf(home, map[string]string{"DOCKER_HOST": "tcp://10.0.0.1:2375"}))
+		got, _, err := Candidates(envOf(home, map[string]string{"DOCKER_HOST": "tcp://10.0.0.1:2375"}))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -81,7 +82,7 @@ func TestCandidates(t *testing.T) {
 		listen(t, orb)
 		listen(t, desk)
 		writeContext(t, home, "orbstack", "unix://"+orb)
-		got, err := Candidates(envOf(home, nil))
+		got, _, err := Candidates(envOf(home, nil))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -95,7 +96,7 @@ func TestCandidates(t *testing.T) {
 	})
 	t.Run("missing sockets are skipped", func(t *testing.T) {
 		home := shortHome(t)
-		got, err := Candidates(envOf(home, nil))
+		got, _, err := Candidates(envOf(home, nil))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -105,16 +106,31 @@ func TestCandidates(t *testing.T) {
 			}
 		}
 	})
-	t.Run("broken context is an error", func(t *testing.T) {
+	t.Run("stale context in the config is skipped with a note", func(t *testing.T) {
 		home := shortHome(t)
+		orb := filepath.Join(home, ".orbstack", "run", "docker.sock")
+		listen(t, orb)
 		if err := os.MkdirAll(filepath.Join(home, ".docker"), 0o700); err != nil {
 			t.Fatal(err)
 		}
 		if err := os.WriteFile(filepath.Join(home, ".docker", "config.json"), []byte(`{"currentContext":"gone"}`), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := Candidates(envOf(home, nil)); err == nil {
-			t.Error("want an error for a context without metadata")
+		got, notes, err := Candidates(envOf(home, nil))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if g := hosts(got); len(g) == 0 || g[0] != "unix://"+orb {
+			t.Errorf("got %v, want OrbStack's socket first", g)
+		}
+		if len(notes) != 1 || !strings.Contains(notes[0], `"gone"`) {
+			t.Errorf("notes %v, want one naming the stale context", notes)
+		}
+	})
+	t.Run("broken context named in DOCKER_CONTEXT is an error", func(t *testing.T) {
+		home := shortHome(t)
+		if _, _, err := Candidates(envOf(home, map[string]string{"DOCKER_CONTEXT": "gone"})); err == nil {
+			t.Error("want an error for an explicit context without metadata")
 		}
 	})
 }

@@ -163,6 +163,35 @@ func TestUpDown(t *testing.T) {
 		t.Errorf("a new token hash should recreate adimd only: %v -> %v", first, after)
 	}
 
+	// A rebuilt image under an unchanged ref recreates its container.
+	const rebuilt = "adim/proxy-itest:dev"
+	t.Cleanup(func() {
+		_, _ = c.ImageRemove(context.Background(), rebuilt, client.ImageRemoveOptions{Force: true})
+	})
+	if _, err := c.ImageTag(ctx, client.ImageTagOptions{Source: o.Images.Proxy, Target: rebuilt}); err != nil {
+		t.Fatal(err)
+	}
+	o.Images.Proxy = rebuilt
+	if err := s.Up(ctx, o, sec, func(context.Context) (bool, error) { return false, nil }); err != nil {
+		t.Fatal(err)
+	}
+	before := ids(t, c)
+	base, err := c.ContainerCreate(ctx, client.ContainerCreateOptions{Config: &container.Config{Image: rebuilt}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = c.ContainerCommit(ctx, base.ID, client.ContainerCommitOptions{Reference: rebuilt, Changes: []string{"LABEL adim.itest=rebuilt"}})
+	_, _ = c.ContainerRemove(ctx, base.ID, client.ContainerRemoveOptions{Force: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Up(ctx, o, sec, func(context.Context) (bool, error) { return false, nil }); err != nil {
+		t.Fatal(err)
+	}
+	if after := ids(t, c); after[ProxyName] == before[ProxyName] || after[BrokerName] != before[BrokerName] {
+		t.Errorf("a rebuilt proxy image should recreate the proxy only: %v -> %v", before, after)
+	}
+
 	real := Options{Mode: Real, Images: Local(), DockerSocket: "/var/run/docker.sock", Scripted: "toy-fix"}
 	if err := s.Up(ctx, real, sec, nil); err == nil || !strings.Contains(err.Error(), "demo stack is running") {
 		t.Errorf("real up beside the demo: %v", err)
