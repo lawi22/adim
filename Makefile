@@ -4,10 +4,10 @@ VERSION  ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev
 COMMIT   ?= $(shell git rev-parse --short HEAD 2>/dev/null || echo unknown)
 LDFLAGS  := -s -w -X $(PKG).Version=$(VERSION) -X $(PKG).Commit=$(COMMIT)
 
-.PHONY: build build-linux-arm64 smoke-linux-arm64 test lint images integration demo demo-pm demo-ui demo-ui-check witness browser clean
+.PHONY: build build-linux-arm64 smoke-linux-arm64 test lint images integration demo demo-pm demo-ui demo-ui-check witness browser release-cli clean
 
 # The pinned secret scanner; keep in step with checks.DefaultGitleaksImage.
-GITLEAKS_IMAGE := ghcr.io/gitleaks/gitleaks:v8.30.1
+GITLEAKS_IMAGE := ghcr.io/gitleaks/gitleaks:v8.30.1@sha256:c00b6bd0aeb3071cbcb79009cb16a60dd9e0a7c60e2be9ab65d25e6bc8abbb7f
 
 build:
 	@mkdir -p bin
@@ -21,6 +21,21 @@ build-linux-arm64:
 		CGO_ENABLED=0 GOOS=linux GOARCH=arm64 \
 		go build -trimpath -ldflags '$(LDFLAGS)' -o bin/linux-arm64/$$b ./cmd/$$b || exit 1; \
 	done
+
+# The release CLI: adim with its images' digest-pinned refs baked in, so
+# it runs exactly the images released with it (internal/stack/images.go).
+# The release workflow sets RELEASE_BROKER, RELEASE_PROXY, RELEASE_AGENT.
+STACK_PKG   := github.com/lawi22/adim/internal/stack
+RELEASE_OUT ?= bin/release/adim
+release-cli:
+	@test -n "$(RELEASE_BROKER)" -a -n "$(RELEASE_PROXY)" -a -n "$(RELEASE_AGENT)" \
+		|| { echo "set RELEASE_BROKER, RELEASE_PROXY and RELEASE_AGENT to image@digest refs"; exit 1; }
+	@mkdir -p $(dir $(RELEASE_OUT))
+	CGO_ENABLED=0 go build -trimpath -ldflags '$(LDFLAGS) \
+		-X $(STACK_PKG).releaseBroker=$(RELEASE_BROKER) \
+		-X $(STACK_PKG).releaseProxy=$(RELEASE_PROXY) \
+		-X $(STACK_PKG).releaseAgent=$(RELEASE_AGENT)' \
+		-o $(RELEASE_OUT) ./cmd/adim
 
 # Stand-in for the Pi: run the arm64 binaries in a Debian arm64 container.
 smoke-linux-arm64: build-linux-arm64

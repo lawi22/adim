@@ -42,16 +42,24 @@ Each one has an automated test, listed in full in [docs/PLAN.md](docs/PLAN.md#se
 
 ## Quickstart
 
-Needs Go and Docker. The scripted demo replays recorded model responses, so it needs no API key.
+Needs Go and a Docker-compatible engine (Docker Desktop, OrbStack or Colima; `adim` finds it). The scripted demo replays recorded model responses, so it needs no API key.
 
 ```sh
-make build test lint
-bin/adim init                                # PO token and local state in ~/.adim
-make demo-repo ADIM_REPOS=$HOME/adim-repos   # toy Go repo with a seeded bug
-make demo-ui ADIM_REPOS=$HOME/adim-repos     # scripted stack + GUI; open the printed link
+make build images
+bin/adim demo -images local    # scripted stack on its own volumes, plus the GUI; open the printed link
+bin/adim down
 ```
 
-Other targets: `make demo` (you act as the PM, from the CLI), `make demo-pm` (the PM agent from the CLI), `make integration` (Docker integration tests), and `make witness` (a local witness).
+For real work, store your Anthropic key once and connect your repos:
+
+```sh
+bin/adim init -api-key-stdin < key.txt   # PO token and local state in ~/.adim; the key is never echoed
+bin/adim repo add ~/code/myrepo
+bin/adim up -images local
+bin/adim ui
+```
+
+Other targets: `make demo` (you act as the PM, from the CLI), `make demo-pm` (the PM agent from the CLI), `make integration` (Docker integration tests, including the backend conformance suite), and `make witness` (a local witness). Release builds of `adim` carry their own digest-pinned images, so they need neither Go nor `make images`.
 
 ## Status
 
