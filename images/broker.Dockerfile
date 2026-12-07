@@ -1,5 +1,7 @@
 # syntax=docker/dockerfile:1
-FROM golang:1.26 AS build
+# The Go stage runs on the build machine and cross-compiles, so a
+# multi-arch release builds natively instead of under emulation.
+FROM --platform=$BUILDPLATFORM golang:1.26 AS build
 WORKDIR /src
 COPY go.mod go.sum ./
 RUN go mod download
@@ -8,7 +10,8 @@ COPY catalog ./catalog
 COPY internal ./internal
 ARG VERSION=dev
 ARG COMMIT=unknown
-RUN CGO_ENABLED=0 go build -trimpath \
+ARG TARGETOS TARGETARCH
+RUN CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH go build -trimpath \
     -ldflags "-s -w -X github.com/lawi22/adim/internal/version.Version=${VERSION} -X github.com/lawi22/adim/internal/version.Commit=${COMMIT}" \
     -o /out/adimd ./cmd/adimd
 
