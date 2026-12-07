@@ -2,7 +2,7 @@
 
 Oct 22, 2026 · @Louis
 
-Adim (Agentic Development Identity Manager) gives every AI agent its own identity and PO-approved access, logs everything it does outside its reach, and trusts nothing it produces until the PO promotes it. This plan turns the concept into nine build milestones for Claude Code.
+Adim (Agentic Development Identity Manager) gives every AI agent its own identity and PO-approved access, logs everything it does outside its reach, and trusts nothing it produces until the PO promotes it. This plan turns the concept into fourteen build milestones for Claude Code.
 
 ## How to use this plan
 
@@ -207,11 +207,12 @@ These must hold at all times. Each gets an automated test in the milestone that 
 8. **Promotion is the only path from a sandbox to the target repo.** Only the PO API can trigger it. *Test: no other code path writes to the target repo.*
 9. **Expired or over-budget workers stop.** They are suspended within 10 seconds of the limit. *Test: a worker with a 1-minute limit is paused and its token revoked.*
 10. **Workers cannot reach each other.** No shared writable mounts, and each worker's network holds only itself and the proxy. *Test: a worker cannot connect to another worker.*
-11. **The GUI changes nothing about who decides.** It holds no credential of its own: only the local `adim ui` process uses the PO token, and the browser reaches it only with a per-session secret. It shows only views the broker renders. Agent-written text is always inserted as text, never as HTML. Every approval sends the exact hash it showed. *Test: requests without the session secret, or with a foreign Host or Origin header, are refused; a static check finds no `innerHTML`, `outerHTML`, `insertAdjacentHTML`, `document.write` or `eval` in `web/`; hostile fixture text (terminal escapes, bidi marks, `<script>`) comes back from the UI API unchanged, and the app inserts it only with `textContent`.*
+11. **The GUI changes nothing about who decides.** It holds no credential of its own: only the local `adim ui` process uses the PO token, and the browser reaches it only with a per-session secret. It shows only views the broker renders. Agent-written text is always inserted as text, never as HTML. Every approval sends the exact hash it showed. *Test: requests without the session secret, or with a foreign Host or Origin header, are refused; a static check finds no `innerHTML`, `outerHTML`, `insertAdjacentHTML`, `document.write` or `eval` in `web/`; hostile fixture text (terminal escapes, bidi marks, `<script>`) comes back from the UI API unchanged, and the app inserts it only with `textContent`.* In the Mac app (M12) the same holds with the WebView in place of the browser: the app process holds the PO token, and the page reaches the broker only through the app's bridge, never over a TCP port other apps can call.
+12. **Every agent backend proves the same isolation, and the audit log is out of every agent's reach.** The log may live anywhere, as long as an isolation boundary separates it from every agent and only `adimd` writes it. A backend is offered only once it passes the conformance suite. *Test: the conformance suite in `internal/runtime/conformance` (invariants 1, 2, 3, 9 and 10, plus no agent can reach the audit log or the broker's state) passes against each backend.*
 
 ## Milestones
 
-Nine milestones, built in order. M0–M4 contain no AI at all, so the security model is proven before any agent runs; until M7 you play the PM yourself by writing manifests by hand.
+Fourteen milestones, built in order. M0–M4 contain no AI at all, so the security model is proven before any agent runs; until M7 you play the PM yourself by writing manifests by hand.
 
 ### M0 — Skeleton
 
@@ -321,6 +322,40 @@ The GUI looks like a classic agent harness: pick a repo, write the idea, and the
 
 **Done when:** the M7 scripted demo (`toy-fix`) runs entirely in the GUI: PM started, proposal approved, review with a cited report, reject, iteration 2, promote. Invariant 11's hostile-text test passes.
 
+### M11 — One-command stack and the backend contract
+
+M11 to M13 turn adim into a Mac app you download and open: connect a repo, describe the work, approve and promote. The broker stays a container in the engine; the app launches the stack and shows the UI. A Docker-compatible engine (Docker Desktop, OrbStack or Colima) is the only backend until after M13.
+
+- Published images: a release workflow builds the broker, proxy and agent-go images for amd64 and arm64 on a version tag and pushes them to GHCR. `adim` embeds their digests, so a CLI version always runs exactly its images. Signing them with cosign is asked for, not assumed.
+- `adim up`, `adim down` and `adim status` manage the stack through the Docker SDK, with exactly today's compose settings: volumes, the proxy socket volume, hardening, secrets. `deploy/compose.yaml` stays for development, and a test checks both produce the same container config.
+- Engine detection: `DOCKER_HOST`, the current docker context, then the Docker Desktop, OrbStack and Colima sockets. If none answer, the error names them.
+- The API key goes into a dedicated volume mounted read-only into the proxy only. `adim init -api-key-stdin` stores it and never echoes it.
+- `adim repo add <path>` registers a host folder, and `up` bind-mounts each one into `adimd` at `/repos/<name>`. Adding a repo recreates `adimd` only when no engagement is running. Check first that `adimd` resumes its state after a restart, and make it if not.
+- Conformance suite: the runtime-dependent invariant tests move to `internal/runtime/conformance` and run against any `runtime.Runtime`. Invariant 12 is added.
+- `adim demo` runs the scripted toy-fix engagement on a fresh state, with no API key and no checkout: the toy repo is embedded.
+
+**Done when:** on a Mac with only Docker or OrbStack and the release `adim` binary, `adim init && adim up && adim demo` runs the M7 demo with no Go toolchain and no clone, and the conformance suite passes on Docker.
+
+### M12 — The Mac app
+
+- An app shell around `internal/ui/web`, with Wails asked for before it is added. On launch it detects the engine, runs `up` and opens the UI in a native window; on quit it leaves the stack running or stops it, per a setting.
+- First run: the engine found, or install links for OrbStack and Docker Desktop; the Anthropic key stored in the macOS Keychain and written to the proxy's key volume at `up`; or "Try the scripted demo" with no key.
+- "Connect a repo" opens a native folder picker (M11's `repo add`), and connected repos are listed in the sidebar.
+- A health view: engine, stack, image versions, key configured, witness.
+- Invariant 11 holds as restated for the WebView: the PO token lives in the Keychain, and the page talks to the broker only through the app's bridge. `adim ui` in a browser keeps today's rules.
+- Release: a `.dmg` on GitHub Releases for Apple silicon. Signing and notarization run only when Apple credentials are present; otherwise the README explains right-click → Open.
+
+**Done when:** someone with only OrbStack or Docker installs the `.dmg`, runs the scripted demo, connects a local Go repo and completes a real engagement with their key, without a terminal.
+
+### M13 — The conversation
+
+- The composer becomes a chat with the PM: before proposing, the PM may ask the PO questions. Both sides are audit events; PM text is tainted and always inserted as text.
+- Proposals and amendments appear inline as cards: one line ("2 workers · reads src/ · writes src/ · about $0.40 · 20 min"), Approve, and details on expand. Approve still sends the exact hash.
+- Work streams into the thread from the M10 events. A review card ends it: diff, checks and the cited report, then Promote, or Reject with feedback that continues the thread as the next iteration.
+- The PM gains an `ask_po` tool and `pm.sock` a matching call; invariant 7's allowlist grows by exactly that. A scripted PM chat covers it in CI.
+
+**Done when:** the scripted demo runs as a conversation (idea, PM question, answer, proposal card, approve, review card, promote), and invariant 7's test covers the new call.
+
 ## Testing strategy
 
 Four layers of tests, and only the last one ever costs API tokens.
@@ -329,7 +364,7 @@ Four layers of tests, and only the last one ever costs API tokens.
 | --- | --- | --- |
 | Unit | Manifests, CUE validation, audit chain, state machine, tree diff | Every commit, no Docker needed |
 | Integration | Provisioning, networks, mounts, proxy, teardown against real Docker | `make integration`, behind a Go build tag |
-| Invariants | The eleven security invariants, one test each | With integration, and they must never be skipped |
+| Invariants | The twelve security invariants, one test each | With integration, and they must never be skipped |
 | End to end | The demo engagement with the proxy in scripted mode | CI, no API key; a live run with real models before each milestone review |
 
 Every integration test ends with `adim audit verify` on the log it produced.
@@ -369,8 +404,11 @@ make build | make test | make lint | make integration
 
 ## Later
 
-Out of scope for M0–M10, in rough order of value:
+Out of scope for M0–M13, in rough order of value:
 
+- **Apple `container` backend:** a VM per container, no Docker install. Needs macOS 26 for container-to-container networking; first check that a network can have no route out, then pass the conformance suite
+- **PM-approved escalations** within an envelope the PO sets per engagement, never past the catalog ceiling. The grant is tainted, and everything produced under it is marked at review
+- **Remote and Firecracker backends** on a Linux host with KVM
 - **OS-level telemetry** with eBPF (Tetragon or Falco) per container, and the said-versus-did view comparing transcripts with observed actions
 - **Signed approvals** using the PO's SSH key, so every approval is verifiable on its own
 - **Sigstore Rekor** as a public anchor next to the Pi witness
@@ -385,4 +423,7 @@ Out of scope for M0–M10, in rough order of value:
 - [ ] Witness protocol: plain HTTPS with a signing key, or something simpler on the LAN
 - [ ] Whether `adimd` should run natively on Linux hosts once the container setup works
 - [x] Repo visibility on GitHub: public after M10
-- [ ] Whether `adim ui` should later become a desktop wrapper with a native folder picker
+- [x] Whether `adim ui` should later become a desktop wrapper with a native folder picker: yes, the Mac app in M12
+- [ ] Wails v2 or v3 for the Mac app
+- [ ] Cosign signing of release images
+- [ ] An Apple Developer ID for signing and notarizing the app
