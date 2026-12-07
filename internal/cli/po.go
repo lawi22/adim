@@ -98,6 +98,7 @@ func newFlags(name string, rio IO) *flag.FlagSet {
 func initCmd(args []string, rio IO) error {
 	flags := newFlags("init", rio)
 	force := flags.Bool("force", false, "replace an existing token")
+	keyStdin := flags.Bool("api-key-stdin", false, "also store the Anthropic API key read from standard input")
 	if pos, err := parseArgs(flags, args); err != nil || len(pos) != 0 {
 		return errUsage
 	}
@@ -107,6 +108,11 @@ func initCmd(args []string, rio IO) error {
 	}
 	if err := os.MkdirAll(home, 0o700); err != nil {
 		return fmt.Errorf("create %s: %w", home, err)
+	}
+	if *keyStdin {
+		if err := storeAPIKey(home, rio); err != nil {
+			return err
+		}
 	}
 	// The anchor key signs what adimd publishes to the witness. It is
 	// made once and never replaced: the witness trusts only this key.
@@ -129,6 +135,9 @@ func initCmd(args []string, rio IO) error {
 	}
 	f, err := os.OpenFile(tokenPath, mode, 0o600) //nolint:gosec // G304: the PO's own token file.
 	if errors.Is(err, fs.ErrExist) {
+		if *keyStdin {
+			return nil // the key was all that was asked for; keep the token
+		}
 		return fmt.Errorf("%s already exists; pass -force to replace it", tokenPath)
 	}
 	if err != nil {
@@ -148,7 +157,29 @@ func initCmd(args []string, rio IO) error {
 	if err := os.WriteFile(hashPath, []byte(poapi.HashToken(token)+"\n"), 0o644); err != nil { //nolint:gosec // G306: the hash is not secret.
 		return fmt.Errorf("write token hash: %w", err)
 	}
-	_, err = fmt.Fprintf(rio.Out, "PO token written to %s (mode 600)\nIts SHA-256 is in %s; adimd reads it as the po_token_sha256 secret.\n", tokenPath, hashPath)
+	_, err = fmt.Fprintf(rio.Out, "PO token written to %s (mode 600)\nIts SHA-256 is in %s; `adim up` gives it to adimd.\n", tokenPath, hashPath)
+	return err
+}
+
+// storeAPIKey writes the API key from stdin to ADIM_HOME, mode 0600. It
+// never echoes the key; `adim up` hands it to adim-proxy alone.
+func storeAPIKey(home string, rio IO) error {
+	b, err := io.ReadAll(io.LimitReader(rio.In, 4096))
+	if err != nil {
+		return fmt.Errorf("read API key: %w", err)
+	}
+	key := strings.TrimSpace(string(b))
+	if key == "" || strings.ContainsFunc(key, unicode.IsSpace) {
+		return errors.New("read API key: want one key on standard input, e.g. `pbpaste | adim init -api-key-stdin`")
+	}
+	path := filepath.Join(home, "anthropic_api_key")
+	if err := os.WriteFile(path, []byte(key+"\n"), 0o600); err != nil {
+		return fmt.Errorf("write API key: %w", err)
+	}
+	if err := os.Chmod(path, 0o600); err != nil {
+		return fmt.Errorf("write API key: %w", err)
+	}
+	_, err = fmt.Fprintf(rio.Out, "API key stored in %s (mode 600); `adim up` gives it to adim-proxy only\n", path)
 	return err
 }
 

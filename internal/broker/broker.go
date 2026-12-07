@@ -37,8 +37,11 @@ type Config struct {
 	ProxyContainer string // the proxy's container, attached to worker networks
 	ProxyURL       string // where workers reach the proxy
 	GitleaksImage  string // pinned secret scanner image
-	MaxDiffFiles   int    // most files a promotion may change
-	MaxDiffBytes   int64  // most bytes a promotion may add or modify
+	// Images maps catalog image names to the references to run; nil
+	// means engagement.DefaultImages.
+	Images       map[string]string
+	MaxDiffFiles int   // most files a promotion may change
+	MaxDiffBytes int64 // most bytes a promotion may add or modify
 	// WitnessURL is the witness adimd anchors the audit log to; empty
 	// leaves the log unanchored.
 	WitnessURL     string
@@ -89,6 +92,7 @@ func Run(ctx context.Context, cfg Config) error {
 		Runtime: rt, Audit: alog, AuditPath: auditPath,
 		UIDMin: cfg.UIDMin, UIDMax: cfg.UIDMax, Logger: log, ProxyURL: cfg.ProxyURL,
 		GitleaksImage: cfg.GitleaksImage,
+		Images:        cfg.Images,
 		SizeLimits:    checks.SizeLimits{Files: cfg.MaxDiffFiles, Bytes: cfg.MaxDiffBytes},
 		OnClose: func(id string) {
 			if anchorer == nil {

@@ -60,7 +60,7 @@ These are settled; Claude Code should not revisit them without asking.
 
 ## Runtime topology
 
-Everything except the PO's CLI and the witness runs as containers inside Docker's Linux environment, so one `docker compose up` works on a Mac, a Linux box or the Pi.
+Everything except the PO's CLI and the witness runs as containers inside Docker's Linux environment, so one `adim up` (before M11, `docker compose up`) works on a Mac, a Linux box or the Pi.
 
 | Component | Runs as | Networks | Mounts | Credential it holds |
 | --- | --- | --- | --- | --- |
@@ -327,7 +327,7 @@ The GUI looks like a classic agent harness: pick a repo, write the idea, and the
 M11 to M13 turn adim into a Mac app you download and open: connect a repo, describe the work, approve and promote. The broker stays a container in the engine; the app launches the stack and shows the UI. A Docker-compatible engine (Docker Desktop, OrbStack or Colima) is the only backend until after M13.
 
 - Published images: a release workflow builds the broker, proxy and agent-go images for amd64 and arm64 on a version tag and pushes them to GHCR. `adim` embeds their digests, so a CLI version always runs exactly its images. Signing them with cosign is asked for, not assumed.
-- `adim up`, `adim down` and `adim status` manage the stack through the Docker SDK, with exactly today's compose settings: volumes, the proxy socket volume, hardening, secrets. `deploy/compose.yaml` stays for development, and a test checks both produce the same container config.
+- `adim up`, `adim down` and `adim status` manage the stack through the Docker SDK, with today's compose settings: volumes, the proxy socket volume, hardening, secrets. They replace `deploy/compose.yaml`: the specs live in `internal/stack`, used with release images and, for development, with `make images` builds (`-images local`). Invariants 1 and 3 are tested on those specs.
 - Engine detection: `DOCKER_HOST`, the current docker context, then the Docker Desktop, OrbStack and Colima sockets. If none answer, the error names them.
 - The API key goes into a dedicated volume mounted read-only into the proxy only. `adim init -api-key-stdin` stores it and never echoes it.
 - `adim repo add <path>` registers a host folder, and `up` bind-mounts each one into `adimd` at `/repos/<name>`. Adding a repo recreates `adimd` only when no engagement is running. Check first that `adimd` resumes its state after a restart, and make it if not.

@@ -64,6 +64,10 @@ type Config struct {
 	SizeLimits checks.SizeLimits
 	// GitleaksImage is the pinned secret scanner image.
 	GitleaksImage string
+	// Images maps the catalog's image names to the references the
+	// runtime runs, e.g. adim/agent-go to a digest-pinned release image.
+	// Names it lacks are run as written; nil means DefaultImages.
+	Images map[string]string
 	// CheckLimits bound each check container.
 	CheckLimits runtime.Limits
 	// ListenPM opens the socket an engagement's PM reaches adimd on; nil
@@ -132,6 +136,9 @@ func New(cfg Config) (*Service, error) {
 	}
 	if cfg.GitleaksImage == "" {
 		cfg.GitleaksImage = checks.DefaultGitleaksImage
+	}
+	if cfg.Images == nil {
+		cfg.Images = DefaultImages
 	}
 	if cfg.CheckLimits == (runtime.Limits{}) {
 		cfg.CheckLimits = cfg.Limits
@@ -697,7 +704,7 @@ func (s *Service) startWorker(ctx context.Context, e *Engagement, w *Worker, r *
 		Engagement: e.ID,
 		Worker:     m.Worker,
 		UID:        w.UID,
-		Image:      r.Image,
+		Image:      s.image(r.Image),
 		Env:        env,
 		Limits:     s.cfg.Limits,
 	}
@@ -754,7 +761,7 @@ func (s *Service) startWorker(ctx context.Context, e *Engagement, w *Worker, r *
 	w.TokensUsed, w.Calls, w.Denials, w.Iteration = 0, 0, 0, e.Iteration
 	s.tokens[tokenHash] = workerRef{engagement: e.ID, worker: m.Worker}
 	return s.log(ctx, e.ID, audit.ActorBroker, "worker.provisioned", map[string]any{
-		"worker": m.Worker, "role": m.Role, "uid": w.UID, "image": r.Image,
+		"worker": m.Worker, "role": m.Role, "uid": w.UID, "image": r.Image, "image_ref": s.image(r.Image),
 		"manifest_sha256": r.Hash, "container_id": h.ContainerID, "network": h.Network,
 		"model": m.Model, "token_budget": m.TokenBudget, "deadline": deadline.Format(time.RFC3339),
 		"iteration": e.Iteration,
@@ -1112,4 +1119,16 @@ func (s *Service) reconcile() error {
 		}
 	}
 	return nil
+}
+
+// DefaultImages maps the built-in catalog's images to the ones `make
+// images` builds, for a broker started without an image table.
+var DefaultImages = map[string]string{"adim/agent-go": "adim/agent-go:dev"}
+
+// image is the reference the runtime runs for the catalog image name.
+func (s *Service) image(name string) string {
+	if ref, ok := s.cfg.Images[name]; ok {
+		return ref
+	}
+	return name
 }

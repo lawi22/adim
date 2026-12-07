@@ -1,7 +1,7 @@
 // catalog/profiles.cue — only the PO edits this file
 #Profile: {
 	role:          string
-	image:         string
+	image:         string // a name adimd maps to the exact image it runs
 	model:         string
 	read:          [...("baseline" | "inputs")]
 	write:         [...("workspace")]
@@ -14,7 +14,7 @@
 
 profiles: coder: #Profile & {
 	role:         "coder"
-	image:        "adim/agent-go:dev"
+	image:        "adim/agent-go"
 	model:        "claude-sonnet-5-5" | "claude-haiku-5-5"
 	ttl_minutes:  <=120
 	token_budget: <=500000
@@ -22,7 +22,7 @@ profiles: coder: #Profile & {
 
 profiles: tester: #Profile & {
 	role:         "tester"
-	image:        "adim/agent-go:dev"
+	image:        "adim/agent-go"
 	model:        "claude-haiku-5-5" | "claude-sonnet-5-5"
 	write:        []
 	test_command: ["go", "test", "./..."]
@@ -45,7 +45,7 @@ profiles: tester: #Profile & {
 }
 
 profiles: pm: #PMProfile & {
-	image:        "adim/agent-go:dev"
+	image:        "adim/agent-go"
 	model:        "claude-opus-5-5"
 	ttl_minutes:  240
 	token_budget: 500000

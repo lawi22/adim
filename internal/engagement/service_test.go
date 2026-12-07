@@ -2,6 +2,7 @@ package engagement
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -556,5 +557,51 @@ func TestCloseFromEveryState(t *testing.T) {
 		if _, err := e.svc.Close(ctx, id); !errors.Is(err, ErrState) {
 			t.Errorf("second Close(%s) error = %v", id, err)
 		}
+	}
+}
+
+// TestImageTable: the broker runs the image its table maps the catalog
+// name to, records both in the audit log, and tells Active apart.
+func TestImageTable(t *testing.T) {
+	const ref = "ghcr.io/lawi22/adim-agent-go@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+	e := newEnvWith(t, runtimetest.New(), "", func(c *Config) {
+		c.Images = map[string]string{"adim/agent-go": ref}
+	})
+	id, hash := e.proposed(t, "coder-1")
+	en, err := e.svc.Get(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if en.Active() {
+		t.Error("a proposed engagement is not active")
+	}
+	en, err = e.svc.Approve(context.Background(), id, hash)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !en.Active() {
+		t.Error("an engagement with a running worker is active")
+	}
+	if got := e.fake.Get(en.Workers["coder-1"].Handle.ContainerID).Spec.Image; got != ref {
+		t.Errorf("ran image %q, want %q", got, ref)
+	}
+	found := false
+	if _, err := audit.ReadFile(e.logPath, func(x audit.Entry) error {
+		if x.Event == "worker.provisioned" {
+			var d struct {
+				Image    string `json:"image"`
+				ImageRef string `json:"image_ref"`
+			}
+			if err := json.Unmarshal(x.Data, &d); err != nil {
+				return err
+			}
+			found = d.Image == "adim/agent-go" && d.ImageRef == ref
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if !found {
+		t.Error("worker.provisioned does not record the catalog image and the reference run")
 	}
 }

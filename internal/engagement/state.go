@@ -66,6 +66,24 @@ func (s WorkerState) active() bool { return s == WorkerRunning || s == WorkerSus
 // live means the worker is not done yet: active, or waiting to start.
 func (s WorkerState) live() bool { return s.active() || s == WorkerPending }
 
+// Active reports whether e has something in flight that needs the broker
+// watching it: a running worker or PM, or checks being run. A broker
+// restart is safe otherwise.
+func (e *Engagement) Active() bool {
+	if e.State == Closed {
+		return false
+	}
+	if e.Review != nil && e.Review.State == ReviewChecking {
+		return true
+	}
+	for _, w := range e.agents() {
+		if w.State.active() {
+			return true
+		}
+	}
+	return false
+}
+
 // Engagement is one unit of work, as the broker persists it.
 type Engagement struct {
 	ID             string             `json:"id"`

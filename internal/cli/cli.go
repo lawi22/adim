@@ -15,7 +15,13 @@ import (
 
 const usage = `usage:
   adim version
-  adim init [-force]
+  adim init [-force] [-api-key-stdin]
+  adim up [-images release|local] [-witness <url>] [-force]   (start adimd and adim-proxy)
+  adim down [-force]
+  adim status
+  adim repo add <path> [-name <name>]       (connect a git repo; then adim up)
+  adim repo list
+  adim repo remove <name>
   adim engagement new -repo <name> [-commit <rev>]
   adim engagement list
   adim engagement show <engagement>
@@ -91,6 +97,14 @@ func run(args []string, rio IO) error {
 		return auditCmd(rest, rio)
 	case "init":
 		return initCmd(rest, rio)
+	case "up":
+		return upCmd(rest, rio)
+	case "down":
+		return downCmd(rest, rio)
+	case "status":
+		return statusCmd(rest, rio)
+	case "repo":
+		return repoCmd(rest, rio)
 	case "engagement":
 		return engagementCmd(rest, rio)
 	case "brief":

@@ -142,7 +142,7 @@ func (s *Service) planChecks(id string) (*checkPlan, error) {
 			key := r.Image + "\x00" + strings.Join(r.TestCommand, "\x00")
 			if !seen[key] {
 				seen[key] = true
-				p.tests = append(p.tests, testCommand{image: r.Image, cmd: r.TestCommand})
+				p.tests = append(p.tests, testCommand{image: s.image(r.Image), cmd: r.TestCommand})
 			}
 		}
 	}

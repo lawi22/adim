@@ -246,7 +246,7 @@ func TestResolvedTakesProfileFields(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if r.Image != "adim/agent-go:dev" {
+	if r.Image != "adim/agent-go" {
 		t.Errorf("Image = %q", r.Image)
 	}
 	if got := strings.Join(r.TestCommand, " "); got != "go test ./..." {
@@ -288,7 +288,7 @@ func TestPMManifest(t *testing.T) {
 		t.Fatalf("generated PM manifest does not validate: %v\n%s", err, b)
 	}
 	if m.Worker != PMWorker || m.Role != PMRole || m.Model != "claude-opus-5-5" || len(m.Write) != 0 ||
-		!slices.Equal(m.Read, []string{"baseline", "sandboxes"}) || r.Image != "adim/agent-go:dev" {
+		!slices.Equal(m.Read, []string{"baseline", "sandboxes"}) || r.Image != "adim/agent-go" {
 		t.Errorf("PM manifest = %+v", m)
 	}
 	again, _ := c.PMManifest("eng-0007")

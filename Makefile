@@ -34,8 +34,9 @@ lint:
 	go vet ./...
 	golangci-lint run
 
-# Images agents run in, the proxy, and the secret scanner checks use.
+# adimd, the proxy, the images agents run in, and the secret scanner.
 images:
+	docker build -q -t adim/broker:dev -f images/broker.Dockerfile . >/dev/null
 	docker build -q -t adim/agent-go:dev -f images/agent.Dockerfile . >/dev/null
 	docker build -q -t adim/proxy:dev -f images/proxy.Dockerfile . >/dev/null
 	docker build -q -t adim/itest:dev -f images/itest.Dockerfile . >/dev/null
@@ -44,9 +45,9 @@ images:
 
 # Integration tests run in a container in the broker's place: with the
 # Docker socket, a state volume and the proxy socket volume, as adimd runs
-# in deploy/compose.yaml. The tests start their own scripted proxy.
+# under `adim up`. The tests start their own scripted proxy.
 DOCKER_ARCH = $(shell docker version -f '{{.Server.Arch}}')
-ITEST_PKGS  := ./internal/engagement
+ITEST_PKGS  := ./internal/engagement ./internal/stack
 integration: images
 	@mkdir -p bin/itest
 	@for p in $(ITEST_PKGS); do \
@@ -83,14 +84,14 @@ demo-repo:
 # mode and drives it with bin/adim.
 demo: build images
 	@test -n "$(ADIM_REPOS)" || { echo "set ADIM_REPOS"; exit 1; }
-	ADIM_SCRIPTS=toy-fix docker compose -f deploy/compose.yaml -f deploy/compose.scripted.yaml up -d --build
+	bin/adim repo add "$(ADIM_REPOS)/toy-repo" && bin/adim up -images local -scripted toy-fix
 	ADIM=bin/adim ADIM_REPOS="$(ADIM_REPOS)" sh examples/demo.sh
 
 # The M7 demo: the PM agent staffs, monitors and reports. The scripted PM
-# proposes for eng-0001, so run it on a fresh stack (down -v first).
+# proposes for eng-0001, so run it on a fresh state volume.
 demo-pm: build images
 	@test -n "$(ADIM_REPOS)" || { echo "set ADIM_REPOS"; exit 1; }
-	ADIM_SCRIPTS=toy-fix docker compose -f deploy/compose.yaml -f deploy/compose.scripted.yaml up -d --build
+	bin/adim repo add "$(ADIM_REPOS)/toy-repo" && bin/adim up -images local -scripted toy-fix
 	ADIM=bin/adim ADIM_REPOS="$(ADIM_REPOS)" sh examples/demo-pm.sh
 
 # The GUI in headless Chrome against an in-process adimd (needs Chrome).
@@ -98,18 +99,18 @@ browser:
 	go test -tags browser -count=1 -run TestBrowserLoop ./internal/ui/
 
 # The scripted stack with the GUI: open the link adim ui prints and run
-# the M7 demo by hand. Start from a fresh stack (down -v): the scripted
-# PM proposes for eng-0001.
+# the M7 demo by hand. Start from a fresh state volume: the scripted PM
+# proposes for eng-0001.
 demo-ui: build images
 	@test -n "$(ADIM_REPOS)" || { echo "set ADIM_REPOS"; exit 1; }
-	ADIM_SCRIPTS=toy-fix docker compose -f deploy/compose.yaml -f deploy/compose.scripted.yaml up -d --build
+	bin/adim repo add "$(ADIM_REPOS)/toy-repo" && bin/adim up -images local -scripted toy-fix
 	bin/adim ui
 
 # The same demo, clicked through by headless Chrome.
 demo-ui-check: build images
 	@test -n "$(ADIM_REPOS)" || { echo "set ADIM_REPOS"; exit 1; }
-	@! docker volume inspect adim-state >/dev/null 2>&1 || { echo "adim-state exists: the scripted demo needs a fresh stack (docker compose -f deploy/compose.yaml down -v, if you mean it)"; exit 1; }
-	ADIM_SCRIPTS=toy-fix docker compose -f deploy/compose.yaml -f deploy/compose.scripted.yaml up -d --build
+	@! docker volume inspect adim-state >/dev/null 2>&1 || { echo "adim-state exists: the scripted demo needs a fresh stack (bin/adim down && docker volume rm adim-state, if you mean it)"; exit 1; }
+	bin/adim repo add "$(ADIM_REPOS)/toy-repo" && bin/adim up -images local -scripted toy-fix
 	sh examples/demo-ui-check.sh
 
 # A witness on this machine, standing in for the Pi: anchors go to

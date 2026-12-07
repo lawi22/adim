@@ -16,7 +16,7 @@ func TestRenderBlastRadius(t *testing.T) {
 
   Role:     coder
   Model:    claude-sonnet-5-5
-  Image:    adim/agent-go:dev (from the catalog)
+  Image:    adim/agent-go (from the catalog)
   Purpose:  Fix the off-by-one in pagination and add a regression test
             (written by the PM; it does not grant anything)
 
@@ -39,7 +39,7 @@ Manifest SHA-256: c6114dc26f4e50c6d8d9a18743101e0304f8672315e85f576af696ded9f616
 
   Role:     tester
   Model:    claude-haiku-5-5
-  Image:    adim/agent-go:dev (from the catalog)
+  Image:    adim/agent-go (from the catalog)
   Tests:    go test ./... (from the catalog)
   Purpose:  Run the tests against coder-1's change
             (written by the PM; it does not grant anything)

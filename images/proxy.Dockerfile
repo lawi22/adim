@@ -14,4 +14,7 @@ RUN CGO_ENABLED=0 go build -trimpath \
 
 FROM gcr.io/distroless/static-debian12:nonroot
 COPY --from=build /out/adim-proxy /usr/local/bin/adim-proxy
+# The recorded model responses `adim demo` and -scripted replay: no API
+# key needed for them.
+COPY examples/scripts /scripts
 ENTRYPOINT ["/usr/local/bin/adim-proxy"]

@@ -25,20 +25,28 @@ docs/PLAN.md before starting any task.
 ## Commands
 make build | make test | make lint | make integration | make smoke-linux-arm64
 
-`make integration` needs Docker running. It builds the agent and proxy
-images and pulls the pinned gitleaks image (`make images`), and runs the
-integration tests in a container that holds the Docker socket, a state
-volume and the proxy socket volume, as adimd does; each test starts its
-own scripted adim-proxy.
+`adim up` runs the stack (adimd and adim-proxy) on whichever engine
+internal/engine finds; internal/stack holds its container specs and
+their security settings, so change those there, never by hand. `adim up
+-images local` runs what `make images` built; `adim down` stops it and
+keeps the volumes. Connected repos come from `adim repo add`.
+
+`make integration` needs Docker running. It builds the broker, agent and
+proxy images and pulls the pinned gitleaks image (`make images`), and
+runs the integration tests in a container that holds the Docker socket, a
+state volume and the proxy socket volume, as adimd does; each test starts
+its own scripted adim-proxy. The stack tests use the demo stack's
+volumes and skip if a stack is already running.
 
 `make demo ADIM_REPOS=<dir>` runs the scripted M6 demo (you as the PM)
-against the compose stack, after `adim init` and `make demo-repo
+with `adim up -scripted toy-fix`, after `adim init` and `make demo-repo
 ADIM_REPOS=<dir>`; `make demo-pm` runs the M7 demo with the PM agent, on
-a fresh stack.
+a fresh state volume.
 
 `make witness` runs adim-witness on this machine (standing in for the
-Pi); add deploy/compose.witness.yaml to the stack to anchor the audit log
-to it, and check with `adim audit verify -witness http://127.0.0.1:7400`.
+Pi); `adim up -witness http://host.docker.internal:7400` anchors the
+audit log to it, and `adim audit verify -witness http://127.0.0.1:7400`
+checks it.
 
 `adim ui` serves the GUI (internal/ui/web: plain JS modules, no build;
 build every node with dom.js `el`, never from markup). `make browser`
