@@ -333,7 +333,13 @@ func TestBrowserLoop(t *testing.T) {
 	}
 	click("open review", "#review-ready button")
 	run("review", chromedp.WaitVisible(css("#report")), chromedp.WaitVisible(css("#checks")))
+	// The review re-renders when its checks or report change; a read
+	// during a swap can come back empty, so wait for the content itself.
 	report := textOf("#report")
+	for deadline := time.Now().Add(5 * time.Second); !strings.Contains(report, "UNCITED") && time.Now().Before(deadline); {
+		time.Sleep(100 * time.Millisecond)
+		report = textOf("#report")
+	}
 	if !strings.Contains(report, "UNCITED") || !strings.Contains(report, fmt.Sprintf("#%d manifest.approved by po", approved)) || !strings.Contains(report, "<script>") {
 		t.Errorf("report card:\n%s", report)
 	}
