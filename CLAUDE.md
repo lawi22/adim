@@ -36,7 +36,10 @@ proxy images and pulls the pinned gitleaks image (`make images`), and
 runs the integration tests in a container that holds the Docker socket, a
 state volume and the proxy socket volume, as adimd does; each test starts
 its own scripted adim-proxy. The stack tests use the demo stack's
-volumes and skip if a stack is already running.
+volumes and skip if a stack is already running. The conformance suite
+(internal/runtime/conformance, invariant 12) runs a probe inside agents
+from any runtime.Runtime; a new backend must pass it before it is
+offered.
 
 `adim demo` starts the scripted demo on its own volumes (never the real
 stack's): it removes any earlier demo, commits the toy repo (shipped in

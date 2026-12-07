@@ -47,13 +47,14 @@ images:
 # Docker socket, a state volume and the proxy socket volume, as adimd runs
 # under `adim up`. The tests start their own scripted proxy.
 DOCKER_ARCH = $(shell docker version -f '{{.Server.Arch}}')
-ITEST_PKGS  := ./internal/engagement ./internal/stack
+ITEST_PKGS  := ./internal/engagement ./internal/stack ./internal/runtime/conformance
 integration: images
 	@mkdir -p bin/itest
 	@for p in $(ITEST_PKGS); do \
 		CGO_ENABLED=0 GOOS=linux GOARCH=$(DOCKER_ARCH) go test -c -tags integration \
 			-o bin/itest/$$(basename $$p).test $$p || exit 1; \
 	done
+	CGO_ENABLED=0 GOOS=linux GOARCH=$(DOCKER_ARCH) go build -o bin/itest/adim-probe ./internal/runtime/conformance/probe
 	docker volume create adim-itest >/dev/null
 	docker volume create adim-itest-proxy >/dev/null
 	@for t in bin/itest/*.test; do \
@@ -64,6 +65,7 @@ integration: images
 			-v "$(CURDIR)/bin/itest:/itest:ro" \
 			-v "$(CURDIR)/examples:/examples:ro" -e ADIM_ITEST_EXAMPLES=/examples \
 			-e ADIM_ITEST_STATE=/var/lib/adim -e ADIM_ITEST_VOLUME=adim-itest \
+			-e ADIM_ITEST_PROBE=/itest/adim-probe \
 			-e ADIM_ITEST_PROXY_DIR=/run/adim-proxy -e ADIM_ITEST_PROXY_VOLUME=adim-itest-proxy \
 			adim/itest:dev /itest/$$(basename $$t) -test.v -test.count=1 -test.timeout=10m \
 			|| exit 1; \
