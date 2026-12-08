@@ -46,10 +46,10 @@ You need a Docker-compatible engine: Docker Desktop, OrbStack or Colima. `adim` 
 
 ### Download
 
-Pick your build from the [releases page](https://github.com/lawi22/adim/releases): `adim_darwin_arm64` (Apple silicon), `adim_darwin_amd64` (Intel Mac), `adim_linux_arm64` or `adim_linux_amd64`. The current release is a pre-release, v0.1.0-rc.2. On an Apple silicon Mac:
+Pick your build from the [releases page](https://github.com/lawi22/adim/releases): `adim_darwin_arm64` (Apple silicon), `adim_darwin_amd64` (Intel Mac), `adim_linux_arm64` or `adim_linux_amd64`. On an Apple silicon Mac:
 
 ```sh
-curl -fsSLO https://github.com/lawi22/adim/releases/download/v0.1.0-rc.2/adim_darwin_arm64.tar.gz
+curl -fsSLO https://github.com/lawi22/adim/releases/latest/download/adim_darwin_arm64.tar.gz
 tar xzf adim_darwin_arm64.tar.gz
 ./adim demo    # pulls adim's images, starts the scripted demo and its GUI; open the printed link
 ./adim down    # when you're done
@@ -80,7 +80,7 @@ Other targets: `make demo` (you act as the PM, from the CLI), `make demo-pm` (th
 
 ## Status
 
-Milestones M0–M10 from the [build plan](docs/PLAN.md) are done, from the skeleton to the full brief → proposal → review → promote loop in the GUI. M11, a downloadable `adim` that runs it all with one command, is out as a release candidate. Next are a Mac app (M12) and a chat with the PM (M13). Ideas for later include eBPF telemetry comparing what agents said with what they did, signed approvals, and Sigstore Rekor anchoring.
+Milestones M0–M11 from the [build plan](docs/PLAN.md) are done, from the skeleton to the full brief → proposal → review → promote loop in the GUI, and a downloadable `adim` (v0.1.0) that runs it all with one command. Next are a Mac app (M12) and a chat with the PM (M13). Ideas for later include eBPF telemetry comparing what agents said with what they did, signed approvals, and Sigstore Rekor anchoring.
 
 ## How it was built
 
