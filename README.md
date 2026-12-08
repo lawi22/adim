@@ -42,28 +42,45 @@ Each one has an automated test, listed in full in [docs/PLAN.md](docs/PLAN.md#se
 
 ## Quickstart
 
-Needs Go and a Docker-compatible engine (Docker Desktop, OrbStack or Colima; `adim` finds it). The scripted demo replays recorded model responses, so it needs no API key.
+You need a Docker-compatible engine: Docker Desktop, OrbStack or Colima. `adim` finds it by itself. The scripted demo replays recorded model responses, so it needs no API key.
+
+### Download
+
+Pick your build from the [releases page](https://github.com/lawi22/adim/releases): `adim_darwin_arm64` (Apple silicon), `adim_darwin_amd64` (Intel Mac), `adim_linux_arm64` or `adim_linux_amd64`. The current release is a pre-release, v0.1.0-rc.2. On an Apple silicon Mac:
+
+```sh
+curl -fsSLO https://github.com/lawi22/adim/releases/download/v0.1.0-rc.2/adim_darwin_arm64.tar.gz
+tar xzf adim_darwin_arm64.tar.gz
+./adim demo    # pulls adim's images, starts the scripted demo and its GUI; open the printed link
+./adim down    # when you're done
+```
+
+Each release lists the exact image digests it runs, and `SHA256SUMS` lets you check the archive (`shasum -a 256 -c SHA256SUMS --ignore-missing`). The binary isn't signed yet. `curl` downloads aren't flagged by macOS, but if you download it in a browser, macOS blocks it on first run. Allow it in System Settings → Privacy & Security, or run `xattr -d com.apple.quarantine adim`.
+
+For real work, store your Anthropic key once, connect your repos, and start the stack:
+
+```sh
+pbpaste | ./adim init -api-key-stdin   # PO token and local state in ~/.adim; the key is never echoed
+./adim repo add ~/code/myrepo
+./adim up
+./adim ui
+```
+
+### From source
+
+Needs Go as well. `-images local` runs the images `make images` builds instead of the released ones.
 
 ```sh
 make build images
-bin/adim demo -images local    # scripted stack on its own volumes, plus the GUI; open the printed link
+bin/adim demo -images local
 bin/adim down
 ```
 
-For real work, store your Anthropic key once and connect your repos:
-
-```sh
-bin/adim init -api-key-stdin < key.txt   # PO token and local state in ~/.adim; the key is never echoed
-bin/adim repo add ~/code/myrepo
-bin/adim up -images local
-bin/adim ui
-```
-
-Other targets: `make demo` (you act as the PM, from the CLI), `make demo-pm` (the PM agent from the CLI), `make integration` (Docker integration tests, including the backend conformance suite), and `make witness` (a local witness). Release builds of `adim` carry their own digest-pinned images, so they need neither Go nor `make images`.
+Other targets: `make demo` (you act as the PM, from the CLI), `make demo-pm` (the PM agent from the CLI), `make integration` (Docker integration tests, including the backend conformance suite), and `make witness` (a local witness).
 
 ## Status
 
-Milestones M0–M10 from the [build plan](docs/PLAN.md) are done, from the skeleton to the full brief → proposal → review → promote loop in the GUI. Ideas for later include eBPF telemetry comparing what agents said with what they did, signed approvals, and Sigstore Rekor anchoring.
+Milestones M0–M10 from the [build plan](docs/PLAN.md) are done, from the skeleton to the full brief → proposal → review → promote loop in the GUI. M11, a downloadable `adim` that runs it all with one command, is out as a release candidate. Next are a Mac app (M12) and a chat with the PM (M13). Ideas for later include eBPF telemetry comparing what agents said with what they did, signed approvals, and Sigstore Rekor anchoring.
 
 ## How it was built
 
