@@ -27,15 +27,15 @@ build-linux-arm64:
 # The release workflow sets RELEASE_BROKER, RELEASE_PROXY, RELEASE_AGENT.
 STACK_PKG   := github.com/lawi22/adim/internal/stack
 RELEASE_OUT ?= bin/release/adim
+# One logical line: inside a recipe's quotes, GNU make would pass a
+# backslash-newline through to the linker.
+RELEASE_LDFLAGS = $(LDFLAGS) -X $(STACK_PKG).releaseBroker=$(RELEASE_BROKER) \
+	-X $(STACK_PKG).releaseProxy=$(RELEASE_PROXY) -X $(STACK_PKG).releaseAgent=$(RELEASE_AGENT)
 release-cli:
 	@test -n "$(RELEASE_BROKER)" -a -n "$(RELEASE_PROXY)" -a -n "$(RELEASE_AGENT)" \
 		|| { echo "set RELEASE_BROKER, RELEASE_PROXY and RELEASE_AGENT to image@digest refs"; exit 1; }
 	@mkdir -p $(dir $(RELEASE_OUT))
-	CGO_ENABLED=0 go build -trimpath -ldflags '$(LDFLAGS) \
-		-X $(STACK_PKG).releaseBroker=$(RELEASE_BROKER) \
-		-X $(STACK_PKG).releaseProxy=$(RELEASE_PROXY) \
-		-X $(STACK_PKG).releaseAgent=$(RELEASE_AGENT)' \
-		-o $(RELEASE_OUT) ./cmd/adim
+	CGO_ENABLED=0 go build -trimpath -ldflags '$(RELEASE_LDFLAGS)' -o $(RELEASE_OUT) ./cmd/adim
 
 # Stand-in for the Pi: run the arm64 binaries in a Debian arm64 container.
 smoke-linux-arm64: build-linux-arm64
